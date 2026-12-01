@@ -118,6 +118,25 @@
     }
   }
 
+  /**
+   * OpenSubtitles dosya hash'i: dosya boyutu + ilk ve son 64 KB'ın 64-bit (little-endian) toplamı.
+   * Dosyanın tamamı okunmaz; birkaç milisaniye sürer. Altyazıyı birebir aynı sürüm için bulmaya yarar.
+   */
+  async function openSubtitlesHash(file) {
+    const CHUNK = 65536;
+    if (!file || file.size < CHUNK * 2 || typeof BigInt !== 'function') return null;
+    const [head, tail] = await Promise.all([
+      file.slice(0, CHUNK).arrayBuffer(),
+      file.slice(file.size - CHUNK).arrayBuffer(),
+    ]);
+    let hash = BigInt(file.size);
+    for (const buf of [head, tail]) {
+      const view = new DataView(buf);
+      for (let i = 0; i < CHUNK; i += 8) hash += view.getBigUint64(i, true);
+    }
+    return (hash & 0xffffffffffffffffn).toString(16).padStart(16, '0');
+  }
+
   // ---------------------------------------------------------------- HTML5 <video>
 
   class Html5Player {
@@ -415,6 +434,7 @@
     parseSourceInput,
     toVtt,
     readSubtitleFile,
+    openSubtitlesHash,
     loadYouTubeApi,
   };
 })(window);

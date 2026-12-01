@@ -122,6 +122,7 @@
               💬 Altyazı
               <input type="file" id="subInput" accept=".srt,.vtt,text/vtt" hidden />
             </label>
+            <button type="button" id="subSearchBtn" title="OpenSubtitles'ta altyazı ara" hidden>🔎 Altyazı bul</button>
             <button type="button" id="subToggleBtn" class="ghost" title="Sadece kendi ekranında" hidden>🙈 Altyazıyı gizle</button>
           </div>
 
@@ -150,6 +151,24 @@
         </aside>
       </main>
     </section>
+
+    <!-- ============================== ALTYAZI ARAMA ============================== -->
+    <dialog id="subsDialog" class="subs-dialog">
+      <div class="dialog-head">
+        <h2>🔎 Altyazı bul <small class="muted">OpenSubtitles</small></h2>
+        <button type="button" class="ghost tiny" id="subsCloseBtn" aria-label="Kapat">✕</button>
+      </div>
+      <form id="subsForm" class="row">
+        <select id="subsLang" title="Altyazı dili (odanın varsayılanı)"></select>
+        <input id="subsQuery" placeholder="Film / dizi adı (ör. Breaking Bad S01E02)" autocomplete="off" spellcheck="false" />
+        <button type="submit" class="primary">Ara</button>
+      </form>
+      <p id="subsStatus" class="muted small"></p>
+      <ul id="subsResults" class="subs-results"></ul>
+      <p class="muted small">
+        Seçtiğin altyazı odadaki herkese yüklenir. ✓ işaretliler senin dosyanla birebir aynı sürüm için yapılmıştır.
+      </p>
+    </dialog>
 
     <script src="/socket.io/socket.io.js"></script>
     <script src="/player.js"></script>

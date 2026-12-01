@@ -19,6 +19,9 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **Paylaşılan altyazı:** Biri `.srt` / `.vtt` yükler, odadaki **herkeste otomatik açılır** — sonradan katılanlar
   ve sayfayı yenileyenler dahil. İsteyen sadece kendi ekranında gizleyebilir. Türkçe karakterli
   (Windows-1254) SRT'ler de doğru açılır. Video değişince altyazı kalkar. YouTube'da oynatıcının kendi CC'si kullanılır.
+- **Otomatik altyazı (OpenSubtitles):** Video açılınca adına ve dosyanın parmak izine göre **Türkçe** altyazı
+  otomatik bulunur ve herkese yüklenir. Beğenmezsen **🔎 Altyazı bul** ile listeden başkasını seç ya da dili değiştir.
+  ([Kurulum](#otomatik-altyazı-opensubtitles))
 - **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.
@@ -36,6 +39,46 @@ npm start
 ```
 
 Tarayıcıda `http://localhost:3000` adresini aç → adını yaz → **Yeni oda oluştur** → **🔗 Davet linki** ile linki arkadaşlarına gönder.
+
+## Otomatik altyazı (OpenSubtitles)
+
+Bu özellik isteğe bağlıdır; ayarlanmazsa uygulama altyazısız (elle yükleme ile) çalışmaya devam eder.
+
+1. [opensubtitles.com](https://www.opensubtitles.com)'da ücretsiz bir hesap aç.
+2. [opensubtitles.com/consumers](https://www.opensubtitles.com/consumers) sayfasından yeni bir *API consumer*
+   oluştur ve **API anahtarını** kopyala.
+3. Proje klasöründe `.env.example` dosyasını `.env` adıyla kopyala ve doldur:
+
+   ```
+   OPENSUBTITLES_API_KEY=api-anahtarın
+   OPENSUBTITLES_USERNAME=kullanıcı-adın
+   OPENSUBTITLES_PASSWORD=şifren
+   SUBTITLE_LANGUAGE=tr
+   ```
+
+   Kullanıcı adı/şifre isteğe bağlı görünse de **önerilir**: altyazı indirmek için giriş gerekebilir ve günlük
+   indirme hakkını artırır. (`.env` dosyası git'e eklenmez; `.env` okuma Node 20.12+ ister, daha eskisinde
+   bu değişkenleri terminalde tanımla.)
+4. `npm start` — açılışta `💬 OpenSubtitles otomatik altyazı açık` yazısını görmelisin.
+
+Render'da: servis sayfası → *Environment* → aynı değişkenleri ekle (`render.yaml` bunları zaten soruyor).
+
+**Nasıl seçiyor?** Video açılınca odanın dilinde (varsayılan **Türkçe**) aranır ve sonuçlar şu sırayla değerlendirilir:
+
+1. ✓ **Dosyanla birebir** — yerel dosyanın parmak izi (OpenSubtitles hash'i) tutan altyazı: zamanlaması kesin uyar.
+   Parmak izi tarayıcıda dosyanın sadece ilk ve son 64 KB'ı okunarak hesaplanır, dosya hiçbir yere gönderilmez.
+2. İnsan çevirisi (makine/yapay zekâ çevirileri en sona atılır)
+3. Sürüm adı dosya adına en çok benzeyen (ör. aynı `1080p.WEB-DL-GRUP`)
+4. En çok indirilen
+
+Diğer ayrıntılar:
+
+- **🔎 Altyazı bul** penceresinde dili değiştirirsen o dil odanın varsayılanı olur (sonraki videolar o dilde aranır).
+- Dizi bölümlerinde (`S01E02`) sadece doğru sezon/bölümün altyazıları seçilir.
+- Elle yüklenmiş bir altyazı, otomatik aramayla ezilmez.
+- `index.m3u8` gibi anlamsız link adlarında otomatik arama yapılmaz; pencereden film adını yazarak arayabilirsin.
+- OpenSubtitles'ın **günlük indirme sınırı** vardır (hesap türüne göre değişir; ücretsiz hesapta düşüktür).
+  Kalan hak arama penceresinde gösterilir. Aynı altyazıyı tekrar seçmek hak harcamaz (sunucu yeniden başlayana kadar).
 
 ## Arkadaşların internetten nasıl bağlanacak?
 
@@ -121,6 +164,8 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
 server.js          Giriş noktası (PORT ortam değişkeni, varsayılan 3000)
 src/app.js         Express + Socket.IO: oda olayları, yetki, sahiplik devri
 src/rooms.js       Oda modeli ve girdi doğrulama
+src/opensubtitles.js  OpenSubtitles REST API istemcisi (giriş, arama, indirme, önbellek)
+src/subtitles.js   Dosya adı ayrıştırma, altyazı kodlaması/biçimi, en uygun altyazıyı sıralama
 public/index.html  Arayüz
 public/app.js      Senkronizasyon, sohbet, oda yönetimi
 public/player.js   Oynatıcı adaptörleri (HTML5 video, HLS, YouTube), altyazı çevirici

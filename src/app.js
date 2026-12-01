@@ -18,6 +18,8 @@ const {
   cleanSubtitle,
   allowRate,
 } = require('./rooms');
+const { OpenSubtitlesClient } = require('./opensubtitles');
+const { LANGUAGES, normalizeLang, decodeSubtitle, toVtt, parseRelease, isUsefulQuery, rankResults } = require('./subtitles');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -26,6 +28,8 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
  * @param {number} [options.hostGraceMs]    Oda sahibi düştüğünde yetkinin devredilmeden önce beklenecek süre
  *                                          (sayfayı yenileyen sahip yetkisini kaybetmesin diye).
  * @param {number} [options.emptyRoomTtlMs] Boşalan odanın silinmeden önce bekleyeceği süre.
+ * @param {object} [options.subtitles]      OpenSubtitles ayarları: { apiKey, username, password, apiUrl, userAgent, defaultLang }
+ *                                          apiKey yoksa otomatik altyazı kapalıdır.
  */
 function createApp(options = {}) {
   const opts = {
@@ -33,6 +37,9 @@ function createApp(options = {}) {
     emptyRoomTtlMs: 30 * 60_000,
     ...options,
   };
+  const subOpts = opts.subtitles || {};
+  const defaultLang = normalizeLang(subOpts.defaultLang, 'tr');
+  const os = subOpts.apiKey ? new OpenSubtitlesClient(subOpts) : null;
 
   const app = express();
   const server = http.createServer(app);
@@ -66,6 +73,79 @@ function createApp(options = {}) {
   function systemMessage(room, text) {
     const msg = room.addMessage({ id: randomCode(10), system: true, text, ts: Date.now() });
     io.to(room.id).emit('chat', msg);
+  }
+
+  // ------------------------------------------------------------ altyazı yardımcıları
+
+  function setRoomSubtitle(room, sub, { by, byId = null, auto = false, note = '' }) {
+    room.subtitle = { id: randomCode(8), sourceId: room.source.id, label: sub.label, vtt: sub.vtt, by, auto };
+    io.to(room.id).emit('subtitle', { subtitle: room.subtitle, by, byId, auto });
+    systemMessage(
+      room,
+      auto ? `💬 ${LANGUAGES[room.subtitleLang]} altyazı otomatik eklendi: ${sub.label}${note}` : `💬 ${by} altyazı ekledi: ${sub.label}${note}`
+    );
+  }
+
+  /** Aramayı dener; sonuç çıkmazsa daha gevşek aramalarla tekrar dener. Sonuçlar uygunluğa göre sıralı döner. */
+  async function searchSubtitles(p, fileName) {
+    const attempts = [p];
+    if (p.year) attempts.push({ ...p, year: null });
+    if (p.hash && p.query) attempts.push({ lang: p.lang, hash: p.hash });
+    for (const a of attempts) {
+      const results = await os.search(a);
+      if (results.length) return rankResults(results, fileName, p);
+    }
+    return [];
+  }
+
+  async function downloadVtt(result, lang) {
+    const { bytes } = await os.download(result.fileId);
+    const sub = cleanSubtitle({ vtt: toVtt(decodeSubtitle(bytes, lang)), label: result.release || result.fileName });
+    if (sub.error) throw new Error(`İndirilen altyazı kullanılamadı (${sub.error})`);
+    return sub;
+  }
+
+  function searchParamsFor(source, lang) {
+    const parsed = parseRelease(source.title);
+    // "index.m3u8", "film.mp4" gibi anlamsız adlarla arama yapma (varsa sadece dosya hash'iyle aranır)
+    if (!isUsefulQuery(parsed.query)) parsed.query = null;
+    return { ...parsed, lang, hash: source.hash || null };
+  }
+
+  /** Yeni video açılınca odanın dilinde en uygun altyazıyı bulup herkese yükler. */
+  async function autoFetchSubtitle(room, source) {
+    const lang = room.subtitleLang;
+    const params = searchParamsFor(source, lang);
+    if (!params.hash && !params.query) return;
+    const stillValid = () => room.source === source && !room.subtitle && rooms.get(room.id) === room;
+    systemMessage(room, `🔎 OpenSubtitles'ta ${LANGUAGES[lang]} altyazı aranıyor: "${params.query || source.title}"…`);
+    try {
+      const results = await searchSubtitles(params, source.title);
+      if (!stillValid()) return;
+      const best = results[0];
+      if (!best) {
+        systemMessage(room, `💬 ${LANGUAGES[lang]} altyazı bulunamadı. "🔎 Altyazı bul" ile farklı bir arama deneyebilirsiniz.`);
+        return;
+      }
+      const sub = await downloadVtt(best, lang);
+      if (!stillValid()) return;
+      setRoomSubtitle(room, sub, {
+        by: 'OpenSubtitles',
+        auto: true,
+        note: best.hashMatch ? ' (dosyanızla birebir uyumlu ✓)' : '',
+      });
+    } catch (err) {
+      if (room.source === source) systemMessage(room, `⚠️ Otomatik altyazı alınamadı: ${err.message}`);
+    }
+  }
+
+  function subtitleGuard(c) {
+    if (!c) return 'Odada değilsin.';
+    if (!os) return 'Otomatik altyazı kapalı: sunucuda OPENSUBTITLES_API_KEY tanımlı değil.';
+    if (!c.room.canControl(c.user)) return 'Altyazıyı şu an sadece oda sahibi değiştirebilir.';
+    if (!c.room.source) return 'Önce bir video seçin.';
+    if (c.room.source.type === 'youtube') return 'YouTube videoları için oynatıcının kendi altyazısını (CC) kullanın.';
+    return null;
   }
 
   function scheduleHostHandover(room) {
@@ -126,7 +206,7 @@ function createApp(options = {}) {
 
       let room = rooms.get(roomId);
       if (!room) {
-        room = new Room(roomId);
+        room = new Room(roomId, { subtitleLang: defaultLang });
         rooms.set(roomId, room);
       }
       const clientId = cleanClientId(payload.clientId) || randomCode(16);
@@ -148,7 +228,7 @@ function createApp(options = {}) {
       clearTimeout(room.cleanupTimer);
       room.cleanupTimer = null;
 
-      const user = { id: randomCode(10), clientId, name: cleanName(payload.name), recent: [] };
+      const user = { id: randomCode(10), clientId, name: cleanName(payload.name), rate: {} };
       room.users.set(socket.id, user);
 
       if (!room.hostClientId || (!room.hasClient(room.hostClientId) && !room.hostGraceTimer)) {
@@ -167,6 +247,8 @@ function createApp(options = {}) {
         room: room.snapshot(),
         messages: room.messages,
         reactions: REACTIONS,
+        features: { opensubtitles: Boolean(os) },
+        languages: LANGUAGES,
       });
       systemMessage(room, `${user.name} odaya katıldı.`);
       broadcastMeta(room);
@@ -198,6 +280,7 @@ function createApp(options = {}) {
       });
       systemMessage(room, `🎬 ${user.name} yeni video açtı: ${source.title}`);
       ack({ ok: true, source });
+      if (os && source.type !== 'youtube') autoFetchSubtitle(room, source);
     });
 
     for (const action of ['play', 'pause', 'seek']) {
@@ -238,13 +321,72 @@ function createApp(options = {}) {
       if (room.source.type === 'youtube') {
         return ack({ error: 'YouTube videolarına altyazı eklenemez; YouTube oynatıcısının kendi altyazısını (CC) kullanın.' });
       }
-      if (!allowRate(user)) return ack({ error: 'Biraz yavaş 🙂' });
       const sub = cleanSubtitle(payload);
       if (sub.error) return ack({ error: sub.error });
+      if (!allowRate(user, 'subtitle', 4, 10_000)) return ack({ error: 'Biraz yavaş 🙂' });
 
-      room.subtitle = { id: randomCode(8), sourceId: room.source.id, label: sub.label, vtt: sub.vtt, by: user.name };
-      io.to(room.id).emit('subtitle', { subtitle: room.subtitle, by: user.name, byId: user.id });
-      systemMessage(room, `💬 ${user.name} altyazı ekledi: ${sub.label}`);
+      setRoomSubtitle(room, sub, { by: user.name, byId: user.id });
+      ack({ ok: true });
+    });
+
+    // OpenSubtitles'ta ara. query verilmezse çalan videonun adından (ve dosya hash'inden) aranır.
+    socket.on('subs:search', async (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      const denied = subtitleGuard(c);
+      if (denied) return ack({ error: denied });
+      const { room, user } = c;
+      if (!allowRate(user, 'subs:search', 10, 10_000)) return ack({ error: 'Biraz yavaş 🙂' });
+      const source = room.source;
+      const lang = normalizeLang(payload && payload.lang, room.subtitleLang);
+      const custom = cleanText(payload && payload.query, 200);
+      const params = custom ? { ...parseRelease(custom), lang } : searchParamsFor(source, lang);
+      if (!params.query && !params.hash) {
+        return ack({ error: "Videonun adından arama yapılamadı; film adını yazıp Ara'ya basın." });
+      }
+      try {
+        const results = await searchSubtitles(params, source.title);
+        ack({ ok: true, query: params.query || '', lang, results: results.slice(0, 30), remaining: os.remaining });
+      } catch (err) {
+        ack({ error: err.message });
+      }
+    });
+
+    // Arama sonucundan birini seçip herkese yükle
+    socket.on('subs:pick', async (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      const denied = subtitleGuard(c);
+      if (denied) return ack({ error: denied });
+      const { room, user } = c;
+      const fileId = Number(payload && payload.fileId);
+      if (!Number.isSafeInteger(fileId) || fileId <= 0) return ack({ error: 'Geçersiz altyazı.' });
+      if (!allowRate(user, 'subs:pick', 6, 20_000)) return ack({ error: 'Biraz yavaş 🙂' });
+      const source = room.source;
+      const lang = normalizeLang(payload.lang, room.subtitleLang);
+      try {
+        const sub = await downloadVtt({ fileId, release: cleanText(payload.label, 100) || `OpenSubtitles #${fileId}` }, lang);
+        if (room.source !== source) return ack({ error: 'Bu sırada video değişti.' });
+        setRoomSubtitle(room, sub, { by: user.name, byId: user.id, note: ' (OpenSubtitles)' });
+        ack({ ok: true, remaining: os.remaining });
+      } catch (err) {
+        ack({ error: err.message });
+      }
+    });
+
+    socket.on('subs:lang', (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      if (!c) return ack({ error: 'Odada değilsin.' });
+      const { room, user } = c;
+      if (!room.canControl(user)) return ack({ error: 'Altyazı dilini şu an sadece oda sahibi değiştirebilir.' });
+      const lang = normalizeLang(payload && payload.lang, null);
+      if (!lang) return ack({ error: 'Desteklenmeyen dil.' });
+      if (room.subtitleLang !== lang) {
+        room.subtitleLang = lang;
+        broadcastMeta(room);
+        systemMessage(room, `🌐 ${user.name} altyazı dilini ${LANGUAGES[lang]} yaptı.`);
+      }
       ack({ ok: true });
     });
 
@@ -255,7 +397,7 @@ function createApp(options = {}) {
       const { room, user } = c;
       const text = cleanText(payload && payload.text, LIMITS.chat);
       if (!text) return ack({ error: 'Boş mesaj gönderilemez.' });
-      if (!allowRate(user)) return ack({ error: 'Biraz yavaş 🙂' });
+      if (!allowRate(user, 'chat', 6, 4000)) return ack({ error: 'Biraz yavaş 🙂' });
       const msg = room.addMessage({ id: randomCode(10), userId: user.id, name: user.name, text, ts: Date.now() });
       io.to(room.id).emit('chat', msg);
       ack({ ok: true });
@@ -267,7 +409,7 @@ function createApp(options = {}) {
       if (!c) return ack({ error: 'Odada değilsin.' });
       const emoji = payload && payload.emoji;
       if (!REACTIONS.includes(emoji)) return ack({ error: 'Geçersiz tepki.' });
-      if (!allowRate(c.user, 10, 4000)) return ack({ error: 'Biraz yavaş 🙂' });
+      if (!allowRate(c.user, 'react', 10, 4000)) return ack({ error: 'Biraz yavaş 🙂' });
       io.to(c.room.id).emit('react', { emoji, by: c.user.name, byId: c.user.id });
       ack({ ok: true });
     });

@@ -7,3 +7,13 @@ services:
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
+    envVars:
+      # Otomatik altyazı (isteğe bağlı). Değerleri Render panelinde girin.
+      - key: OPENSUBTITLES_API_KEY
+        sync: false
+      - key: OPENSUBTITLES_USERNAME
+        sync: false
+      - key: OPENSUBTITLES_PASSWORD
+        sync: false
+      - key: SUBTITLE_LANGUAGE
+        value: tr

@@ -1,7 +1,7 @@
 'use strict';
 
 (function () {
-  const { Html5Player, YouTubePlayer, parseSourceInput, toVtt, readSubtitleFile } = window.WP;
+  const { Html5Player, YouTubePlayer, parseSourceInput, toVtt, readSubtitleFile, openSubtitlesHash } = window.WP;
   const $ = (sel) => document.querySelector(sel);
 
   // ------------------------------------------------------------------ ayarlar
@@ -28,6 +28,9 @@
     localFile: null,
     subtitle: null, // odada paylaşılan altyazı: { id, sourceId, label, vtt, by }
     subtitleHidden: false, // kişisel tercih: altyazıyı sadece kendi ekranında gizle
+    subtitleLang: 'tr', // odanın altyazı dili (otomatik arama bu dilde yapılır)
+    features: {}, // sunucunun açık özellikleri: { opensubtitles }
+    languages: {}, // dil kodu -> Türkçe adı
     blocked: false,
     lastPlayAttempt: 0,
     lastHardSeek: 0,
@@ -196,6 +199,9 @@
       // Kabaca saat farkı (syncClock daha hassasını hesaplar)
       if (!Number.isFinite(state.clockRtt)) state.clockOffset = res.room.serverNow - Date.now();
       renderReactions(res.reactions || []);
+      state.features = res.features || {};
+      state.languages = res.languages || {};
+      renderLanguageOptions();
       applyMeta(res.room);
       renderMessages(res.messages || []);
       applySource(res.room.source, res.room.playback, res.room.subtitle);
@@ -233,9 +239,10 @@
     applySource(source, playback, null); // yeni videoda altyazı sıfırlanır
   });
 
-  socket.on('subtitle', ({ subtitle, by, byId }) => {
+  socket.on('subtitle', ({ subtitle, by, byId, auto }) => {
     setSubtitle(subtitle);
-    if (state.me && byId === state.me.id) toast('💬 Altyazı odadaki herkese gönderildi.');
+    if (auto) toast('💬 Altyazı otomatik bulundu ve eklendi (OpenSubtitles).', 5000);
+    else if (state.me && byId === state.me.id) toast('💬 Altyazı odadaki herkese gönderildi.');
     else toast(`💬 ${by} altyazı ekledi`);
   });
 
@@ -277,6 +284,7 @@
   function applyMeta(meta) {
     state.hostId = meta.hostId;
     state.controlMode = meta.controlMode;
+    if (meta.subtitleLang) state.subtitleLang = meta.subtitleLang;
     state.users = meta.users;
     renderUsers();
     renderControls();
@@ -378,6 +386,10 @@
     const toggle = $('#subToggleBtn');
     toggle.hidden = !state.subtitle;
     toggle.textContent = state.subtitleHidden ? '💬 Altyazıyı göster' : '🙈 Altyazıyı gizle';
+    const search = $('#subSearchBtn');
+    search.hidden = !state.features.opensubtitles || !s || s.type === 'youtube';
+    search.disabled = !canUpload;
+    if (!canUpload && $('#subsDialog').open) $('#subsDialog').close();
   }
 
   function createPlayer(Klass, src) {
@@ -533,13 +545,19 @@
     $('#sourceInput').value = '';
   });
 
-  $('#fileInput').addEventListener('change', (e) => {
+  $('#fileInput').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
     if (!canControl()) return denyControl();
     state.localFile = file;
-    emit('source', { type: 'file', title: file.name, size: file.size });
+    let hash = null;
+    try {
+      hash = await openSubtitlesHash(file); // altyazının birebir bu sürüm için bulunmasına yardım eder
+    } catch {
+      /* hash olmadan da isimle aranır */
+    }
+    emit('source', { type: 'file', title: file.name, size: file.size, hash });
   });
 
   $('#fileJoinInput').addEventListener('change', (e) => {
@@ -736,6 +754,116 @@
     setTimeout(() => el.classList.add('out'), ms);
     setTimeout(() => el.remove(), ms + 400);
   }
+
+  // ------------------------------------------------------------------ OpenSubtitles arama penceresi
+
+  function renderLanguageOptions() {
+    const select = $('#subsLang');
+    select.innerHTML = '';
+    for (const [code, name] of Object.entries(state.languages)) {
+      const opt = document.createElement('option');
+      opt.value = code;
+      opt.textContent = name;
+      select.append(opt);
+    }
+  }
+
+  let searchSeq = 0;
+  function runSubtitleSearch(query) {
+    const seq = ++searchSeq;
+    const status = $('#subsStatus');
+    status.textContent = '⏳ Aranıyor…';
+    status.className = 'muted small';
+    $('#subsResults').innerHTML = '';
+    socket.emit('subs:search', { query: query || undefined, lang: $('#subsLang').value }, (res) => {
+      if (seq !== searchSeq) return; // daha yeni bir arama başladı
+      if (!res || res.error) {
+        status.textContent = `⚠️ ${(res && res.error) || 'Arama başarısız.'}`;
+        status.className = 'small bad';
+        return;
+      }
+      if (!query) $('#subsQuery').value = res.query || '';
+      const quota = typeof res.remaining === 'number' ? ` · Bugün kalan indirme hakkı: ${res.remaining}` : '';
+      status.textContent = res.results.length
+        ? `${res.results.length} sonuç bulundu${quota}`
+        : `Sonuç bulunamadı. Aramayı sadeleştirmeyi ya da başka bir dil seçmeyi dene.${quota}`;
+      renderSubtitleResults(res.results);
+    });
+  }
+
+  function renderSubtitleResults(results) {
+    const list = $('#subsResults');
+    list.innerHTML = '';
+    for (const r of results) {
+      const li = document.createElement('li');
+      const info = document.createElement('div');
+      info.className = 'sub-info';
+      const name = document.createElement('div');
+      name.className = 'sub-name';
+      name.textContent = r.release || r.fileName || `#${r.fileId}`;
+      const meta = document.createElement('div');
+      meta.className = 'sub-meta muted small';
+      const bits = [];
+      if (r.title) bits.push(`${r.title}${r.year ? ` (${r.year})` : ''}${r.season != null ? ` S${r.season}E${r.episode}` : ''}`);
+      bits.push(`⬇ ${r.downloads.toLocaleString('tr-TR')}`);
+      if (r.hearingImpaired) bits.push('işitme engelli');
+      if (r.machine || r.ai) bits.push('🤖 makine çevirisi');
+      meta.textContent = bits.join(' · ');
+      info.append(name, meta);
+      if (r.hashMatch) {
+        const badge = document.createElement('span');
+        badge.className = 'match';
+        badge.textContent = '✓ dosyanla birebir';
+        name.prepend(badge);
+      }
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 'primary tiny';
+      pick.textContent = 'Herkese yükle';
+      pick.addEventListener('click', () => pickSubtitle(r, pick));
+      li.append(info, pick);
+      list.append(li);
+    }
+  }
+
+  function pickSubtitle(r, button) {
+    for (const b of $('#subsResults').querySelectorAll('button')) b.disabled = true;
+    button.textContent = '⏳ İndiriliyor…';
+    socket.emit('subs:pick', { fileId: r.fileId, label: r.release || r.fileName, lang: $('#subsLang').value }, (res) => {
+      if (!res || res.error) {
+        $('#subsStatus').textContent = `⚠️ ${(res && res.error) || 'İndirilemedi.'}`;
+        $('#subsStatus').className = 'small bad';
+        for (const b of $('#subsResults').querySelectorAll('button')) b.disabled = false;
+        button.textContent = 'Herkese yükle';
+        return;
+      }
+      $('#subsDialog').close();
+    });
+  }
+
+  $('#subSearchBtn').addEventListener('click', () => {
+    if (!canControl()) return denyControl();
+    $('#subsLang').value = state.subtitleLang;
+    $('#subsQuery').value = '';
+    $('#subsDialog').showModal();
+    runSubtitleSearch(''); // çalan videonun adıyla otomatik ara
+  });
+
+  $('#subsForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runSubtitleSearch($('#subsQuery').value.trim());
+  });
+
+  $('#subsLang').addEventListener('change', () => {
+    // Seçilen dil odanın varsayılanı olur (bundan sonraki videolarda otomatik bu dilde aranır)
+    emit('subs:lang', { lang: $('#subsLang').value });
+    runSubtitleSearch($('#subsQuery').value.trim());
+  });
+
+  $('#subsCloseBtn').addEventListener('click', () => $('#subsDialog').close());
+  $('#subsDialog').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.close(); // dışına tıklayınca kapat
+  });
 
   $('#chatForm').addEventListener('submit', (e) => {
     e.preventDefault();

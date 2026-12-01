@@ -100,7 +100,9 @@ function cleanSource(src) {
     case 'file': {
       if (!title) return null;
       const size = Number.isSafeInteger(src.size) && src.size >= 0 ? src.size : null;
-      return { id, type: 'file', title, size };
+      // OpenSubtitles dosya hash'i (16 hex): altyazıyı birebir aynı sürüm için bulmaya yarar
+      const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
+      return { id, type: 'file', title, size, hash };
     }
     default:
       return null;
@@ -121,8 +123,9 @@ function cleanSubtitle(payload) {
 }
 
 class Room {
-  constructor(id) {
+  constructor(id, { subtitleLang = 'tr' } = {}) {
     this.id = id;
+    this.subtitleLang = subtitleLang; // otomatik/aranan altyazı dili
     /** socketId -> { id, clientId, name, recent: number[] } */
     this.users = new Map();
     this.hostClientId = null;
@@ -185,6 +188,7 @@ class Room {
     return {
       id: this.id,
       controlMode: this.controlMode,
+      subtitleLang: this.subtitleLang,
       hostId: this.host ? this.host.id : null,
       users: this.publicUsers(),
     };
@@ -207,12 +211,17 @@ class Room {
   }
 }
 
-/** Basit kayan pencere hız sınırlayıcı: windowMs içinde en fazla max olay. */
-function allowRate(user, max = 6, windowMs = 4000) {
+/**
+ * Basit kayan pencere hız sınırlayıcı: windowMs içinde en fazla max olay.
+ * Her işlem türünün (bucket) kendi sayacı vardır; sohbet etmek altyazı aramayı engellemez.
+ */
+function allowRate(user, bucket, max, windowMs) {
   const now = Date.now();
-  user.recent = (user.recent || []).filter((t) => now - t < windowMs);
-  if (user.recent.length >= max) return false;
-  user.recent.push(now);
+  user.rate = user.rate || {};
+  const times = (user.rate[bucket] || []).filter((t) => now - t < windowMs);
+  user.rate[bucket] = times;
+  if (times.length >= max) return false;
+  times.push(now);
   return true;
 }
 
