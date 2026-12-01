@@ -118,8 +118,8 @@
               📁 Dosya
               <input type="file" id="fileInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
             </label>
-            <label class="button" id="subBtn" title="Odadaki herkese .srt / .vtt altyazı ekle">
-              💬 Altyazı
+            <label class="button" id="subBtn" title="Bilgisayarındaki .srt / .vtt altyazıyı odadaki herkese yükle">
+              📄 Altyazı yükle
               <input type="file" id="subInput" accept=".srt,.vtt,text/vtt" hidden />
             </label>
             <button type="button" id="subSearchBtn" title="OpenSubtitles'ta altyazı ara" hidden>🔎 Altyazı bul</button>
@@ -158,6 +158,15 @@
         <h2>🔎 Altyazı bul <small class="muted">OpenSubtitles</small></h2>
         <button type="button" class="ghost tiny" id="subsCloseBtn" aria-label="Kapat">✕</button>
       </div>
+      <div id="subsDisabled" class="subs-disabled" hidden>
+        <p><b>⚠️ Otomatik altyazı bu sunucuda kapalı.</b></p>
+        <p class="muted small">
+          Sunucuyu kuran kişinin Render'da <b>Environment</b> bölümüne <code>OPENSUBTITLES_API_KEY</code>,
+          <code>OPENSUBTITLES_USERNAME</code> ve <code>OPENSUBTITLES_PASSWORD</code> eklemesi gerekiyor.
+          Durumu <a href="/healthz" target="_blank" rel="noopener">/healthz</a> sayfasından görebilirsin.
+        </p>
+        <p class="muted small">Şimdilik <b>📄 Altyazı yükle</b> ile kendi .srt dosyanı yükleyebilirsin.</p>
+      </div>
       <form id="subsForm" class="row">
         <select id="subsLang" title="Altyazı dili (odanın varsayılanı)"></select>
         <input id="subsQuery" placeholder="Film / dizi adı (ör. Breaking Bad S01E02)" autocomplete="off" spellcheck="false" />
@@ -165,7 +174,7 @@
       </form>
       <p id="subsStatus" class="muted small"></p>
       <ul id="subsResults" class="subs-results"></ul>
-      <p class="muted small">
+      <p id="subsFooter" class="muted small">
         Seçtiğin altyazı odadaki herkese yüklenir. ✓ işaretliler senin dosyanla birebir aynı sürüm için yapılmıştır.
       </p>
     </dialog>

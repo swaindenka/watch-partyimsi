@@ -57,9 +57,30 @@ class OpenSubtitlesClient {
     this.tokenExpires = 0;
     this.loginPromise = null;
     this.remaining = null; // son indirmeden sonra kalan günlük hak
+    this.allowedDownloads = null; // girişte bildirilen günlük indirme hakkı
+    this.lastError = null; // teşhis için: son başarısız isteğin mesajı
     this.resetTime = null;
     this.searchCache = new Map(); // anahtar -> { at, results }
     this.fileCache = new Map(); // fileId -> { bytes, fileName }
+  }
+
+  _fail(err) {
+    this.lastError = { message: err.message, at: new Date().toISOString() };
+    return err;
+  }
+
+  /**
+   * Ayarları gerçek API'ye karşı dener (sunucu açılışında loga yazılır).
+   * Kullanıcı bilgisi varsa giriş yapar, yoksa sadece API anahtarını dener.
+   */
+  async checkConnection() {
+    if (this.username && this.password) {
+      await this.login(true);
+      const quota = this.allowedDownloads != null ? `, günlük indirme hakkı: ${this.allowedDownloads}` : '';
+      return `API anahtarı geçerli, "${this.username}" hesabıyla giriş başarılı${quota}`;
+    }
+    await this._request('GET', '/infos/formats');
+    return 'API anahtarı geçerli (hesap bilgisi yok: indirme için giriş gerekebilir)';
   }
 
   get enabled() {
@@ -95,7 +116,9 @@ class OpenSubtitlesClient {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
-      throw new OpenSubtitlesError(`OpenSubtitles'a ulaşılamadı (${err.name === 'TimeoutError' ? 'zaman aşımı' : err.message}).`);
+      throw this._fail(
+        new OpenSubtitlesError(`OpenSubtitles'a ulaşılamadı (${err.name === 'TimeoutError' ? 'zaman aşımı' : err.message}).`)
+      );
     }
     const text = await res.text();
     let data = null;
@@ -107,8 +130,9 @@ class OpenSubtitlesClient {
     if (!res.ok) {
       const msg =
         (data && (data.message || (Array.isArray(data.errors) && data.errors.join(', ')))) || `HTTP ${res.status}`;
-      throw new OpenSubtitlesError(describeError(res.status, msg), res.status);
+      throw this._fail(new OpenSubtitlesError(describeError(res.status, msg), res.status));
     }
+    this.lastError = null;
     return data || {};
   }
 
@@ -123,6 +147,7 @@ class OpenSubtitlesClient {
         .then((data) => {
           if (!data.token) throw new OpenSubtitlesError('OpenSubtitles girişi başarısız (token gelmedi).');
           this.token = data.token;
+          if (data.user && Number.isFinite(data.user.allowed_downloads)) this.allowedDownloads = data.user.allowed_downloads;
           this.tokenExpires = Date.now() + 20 * 3600_000;
           // VIP hesaplar farklı bir sunucuya yönlendirilebilir
           if (!this.customApiUrl && typeof data.base_url === 'string' && /^[a-z0-9.-]+\.opensubtitles\.com$/i.test(data.base_url)) {

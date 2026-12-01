@@ -55,6 +55,8 @@ function startFake() {
 
     if (url.pathname.startsWith('/api/v1/') && req.headers['api-key'] !== API_KEY) return json(401, { message: 'Invalid API key' });
 
+    if (url.pathname === '/api/v1/infos/formats') return json(200, { data: { output_formats: ['srt', 'webvtt'] } });
+
     if (url.pathname === '/api/v1/login' && req.method === 'POST') {
       const b = JSON.parse(body);
       if (b.username !== 'ali' || b.password !== 'sifre') return json(401, { message: 'Wrong credentials' });
@@ -294,6 +296,30 @@ test('API anahtarı yoksa özellik kapalıdır', async () => {
   assert.equal(res.features.opensubtitles, false);
   await call(s, 'source', { type: 'file', title: 'Film.Adi.2023.mkv', size: 1 });
   assert.match((await call(s, 'subs:search', {})).error, /OPENSUBTITLES_API_KEY/);
+  const health = await (await fetch(`${offUrl}/healthz`)).json();
+  assert.deepEqual(health.opensubtitles, { enabled: false, reason: 'OPENSUBTITLES_API_KEY tanımlı değil' });
   s.disconnect();
   await off.close();
+});
+
+test('bağlantı testi ve /healthz teşhis bilgisi', async () => {
+  const { OpenSubtitlesClient } = require('../src/opensubtitles');
+  const ok = new OpenSubtitlesClient({ apiKey: API_KEY, username: 'ali', password: 'sifre', apiUrl: `${fakeUrl}/api/v1` });
+  assert.match(await ok.checkConnection(), /giriş başarılı.*günlük indirme hakkı: 20/);
+
+  const badKey = new OpenSubtitlesClient({ apiKey: 'yanlis', apiUrl: `${fakeUrl}/api/v1` });
+  await assert.rejects(badKey.checkConnection(), /yetkilendirme hatası.*Invalid API key/);
+  assert.match(badKey.lastError.message, /Invalid API key/);
+
+  const badPass = new OpenSubtitlesClient({ apiKey: API_KEY, username: 'ali', password: 'yanlis', apiUrl: `${fakeUrl}/api/v1` });
+  await assert.rejects(badPass.checkConnection(), /Wrong credentials/);
+
+  const health = await (await fetch(`${url}/healthz`)).json();
+  assert.equal(health.ok, true);
+  assert.ok(health.version);
+  assert.equal(health.opensubtitles.enabled, true);
+  assert.equal(health.opensubtitles.account, true);
+  assert.equal(health.opensubtitles.language, 'tr');
+  assert.equal(JSON.stringify(health).includes(API_KEY), false, 'API anahtarı sızmamalı');
+  assert.equal(JSON.stringify(health).includes('sifre'), false, 'şifre sızmamalı');
 });
