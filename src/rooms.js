@@ -1,0 +1,213 @@
+'use strict';
+
+const crypto = require('node:crypto');
+
+const LIMITS = Object.freeze({
+  name: 24,
+  chat: 500,
+  title: 200,
+  url: 2048,
+  messages: 100, // odada saklanan son mesaj sayısı
+  usersPerRoom: 50,
+  maxSeconds: 7 * 24 * 3600,
+});
+
+const REACTIONS = Object.freeze(['😂', '😱', '❤️', '👏', '🔥', '😢', '👀', '🍿']);
+
+const ROOM_ID_RE = /^[a-z0-9]{4,32}$/;
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+
+function randomCode(len = 6) {
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (const b of bytes) out += CODE_ALPHABET[b % CODE_ALPHABET.length];
+  return out;
+}
+
+function normalizeRoomId(value) {
+  if (typeof value !== 'string') return null;
+  const id = value.trim().toLowerCase();
+  return ROOM_ID_RE.test(id) ? id : null;
+}
+
+function cleanClientId(value) {
+  return typeof value === 'string' && CLIENT_ID_RE.test(value) ? value : null;
+}
+
+/** Kontrol karakterlerini atar, boşlukları sadeleştirir, uzunluğu sınırlar. */
+function cleanText(value, max) {
+  if (typeof value !== 'string') return null;
+  const text = value
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .trim()
+    .slice(0, max);
+  return text || null;
+}
+
+function cleanName(value) {
+  const name = cleanText(typeof value === 'string' ? value.replace(/\s+/g, ' ') : value, LIMITS.name);
+  return name || 'Misafir';
+}
+
+function cleanTime(value) {
+  const t = Number(value);
+  if (!Number.isFinite(t) || t < 0) return null;
+  return Math.min(t, LIMITS.maxSeconds);
+}
+
+function titleFromUrl(u) {
+  const last = u.pathname.split('/').filter(Boolean).pop();
+  if (!last) return u.hostname;
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+/**
+ * İstemciden gelen video kaynağını doğrular.
+ *  - youtube: { type, videoId }
+ *  - url:     { type, url }      (http/https doğrudan video veya .m3u8)
+ *  - file:    { type, title, size } (herkes kendi kopyasını seçer, sadece zaman senkronize edilir)
+ */
+function cleanSource(src) {
+  if (!src || typeof src !== 'object') return null;
+  const title = cleanText(src.title, LIMITS.title);
+  const id = randomCode(8);
+
+  switch (src.type) {
+    case 'youtube': {
+      if (typeof src.videoId !== 'string' || !YT_ID_RE.test(src.videoId)) return null;
+      return { id, type: 'youtube', videoId: src.videoId, title: title || 'YouTube videosu' };
+    }
+    case 'url': {
+      if (typeof src.url !== 'string' || src.url.length > LIMITS.url) return null;
+      let u;
+      try {
+        u = new URL(src.url);
+      } catch {
+        return null;
+      }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      return { id, type: 'url', url: u.href, title: (title || titleFromUrl(u)).slice(0, LIMITS.title) };
+    }
+    case 'file': {
+      if (!title) return null;
+      const size = Number.isSafeInteger(src.size) && src.size >= 0 ? src.size : null;
+      return { id, type: 'file', title, size };
+    }
+    default:
+      return null;
+  }
+}
+
+class Room {
+  constructor(id) {
+    this.id = id;
+    /** socketId -> { id, clientId, name, recent: number[] } */
+    this.users = new Map();
+    this.hostClientId = null;
+    this.controlMode = 'everyone'; // 'everyone' | 'host'
+    this.source = null;
+    this.playback = { playing: false, time: 0, updatedAt: Date.now() };
+    this.messages = [];
+    this.hostGraceTimer = null;
+    this.cleanupTimer = null;
+  }
+
+  /** Sunucu saatine göre videonun şu an olması gereken konumu (saniye). */
+  currentTime(at = Date.now()) {
+    const pb = this.playback;
+    if (!pb.playing) return pb.time;
+    return Math.min(pb.time + Math.max(0, at - pb.updatedAt) / 1000, LIMITS.maxSeconds);
+  }
+
+  setPlayback(playing, time) {
+    this.playback = { playing: Boolean(playing), time, updatedAt: Date.now() };
+  }
+
+  hasClient(clientId) {
+    for (const u of this.users.values()) if (u.clientId === clientId) return true;
+    return false;
+  }
+
+  get host() {
+    for (const u of this.users.values()) if (u.clientId === this.hostClientId) return u;
+    return null;
+  }
+
+  isHost(user) {
+    return user.clientId === this.hostClientId;
+  }
+
+  canControl(user) {
+    return this.controlMode === 'everyone' || this.isHost(user);
+  }
+
+  findUserByPublicId(id) {
+    for (const u of this.users.values()) if (u.id === id) return u;
+    return null;
+  }
+
+  publicUsers() {
+    const seen = new Set();
+    const list = [];
+    for (const u of this.users.values()) {
+      if (seen.has(u.id)) continue;
+      seen.add(u.id);
+      list.push({ id: u.id, name: u.name, isHost: this.isHost(u) });
+    }
+    return list;
+  }
+
+  meta() {
+    return {
+      id: this.id,
+      controlMode: this.controlMode,
+      hostId: this.host ? this.host.id : null,
+      users: this.publicUsers(),
+    };
+  }
+
+  snapshot() {
+    return {
+      ...this.meta(),
+      source: this.source,
+      playback: this.playback,
+      serverNow: Date.now(),
+    };
+  }
+
+  addMessage(msg) {
+    this.messages.push(msg);
+    if (this.messages.length > LIMITS.messages) this.messages.splice(0, this.messages.length - LIMITS.messages);
+    return msg;
+  }
+}
+
+/** Basit kayan pencere hız sınırlayıcı: windowMs içinde en fazla max olay. */
+function allowRate(user, max = 6, windowMs = 4000) {
+  const now = Date.now();
+  user.recent = (user.recent || []).filter((t) => now - t < windowMs);
+  if (user.recent.length >= max) return false;
+  user.recent.push(now);
+  return true;
+}
+
+module.exports = {
+  LIMITS,
+  REACTIONS,
+  Room,
+  randomCode,
+  normalizeRoomId,
+  cleanClientId,
+  cleanText,
+  cleanName,
+  cleanTime,
+  cleanSource,
+  allowRate,
+};

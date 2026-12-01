@@ -1,0 +1,140 @@
+# 🍿 Watch Party — Arkadaşlarla birlikte film izle
+
+Arkadaşlarınla aynı odaya girip **aynı anda, senkronize** video izlediğin küçük bir platform.
+Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında sohbet ve emoji tepkileri var.
+
+![Ekran görüntüsü](docs/ekran-goruntusu.png)
+
+## Özellikler
+
+- **Oda sistemi:** Tek tıkla oda oluştur, davet linkini (`/r/<kod>`) arkadaşlarına gönder. Üye olmak gerekmez.
+- **Senkron oynatma:** Oynat / durdur / sar herkese anında yansır. Geç katılan kişi filmin o anki yerinden başlar.
+- **Kayma düzeltme:** Herkesin oynatıcısı sürekli kontrol edilir; küçük farklar oynatma hızı hafifçe değiştirilerek
+  fark ettirmeden kapatılır, büyük farklarda doğrudan doğru saniyeye atlanır. Tipik fark < 300 ms.
+- **3 video kaynağı:**
+  - **YouTube** linki
+  - **Doğrudan video linki** (`.mp4`, `.webm`, `.m3u8` HLS yayını)
+  - **Yerel dosya:** Herkes aynı filmin kendi kopyasını seçer, sadece oynatma senkronize edilir.
+    Dosya hiçbir yere yüklenmez → sunucu masrafı yok, kalite kaybı yok.
+- **Altyazı:** `.srt` / `.vtt` dosyası ekle (Türkçe karakterli Windows-1254 SRT'ler de doğru açılır).
+- **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür.
+- **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
+  Sahip sayfayı yenilerse yetkisini kaybetmez.
+
+## Hızlı başlangıç
+
+Gereken: [Node.js](https://nodejs.org) 18 veya üstü.
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+Tarayıcıda `http://localhost:3000` adresini aç → adını yaz → **Yeni oda oluştur** → **🔗 Davet linki** ile linki arkadaşlarına gönder.
+
+## Arkadaşların internetten nasıl bağlanacak?
+
+`localhost` sadece senin bilgisayarında çalışır. Arkadaşlarının da girebilmesi için iki yol var:
+
+### 1) En hızlısı: kendi bilgisayarından Cloudflare Tunnel (ücretsiz, hesap gerekmez)
+
+Uygulamayı `npm start` ile çalıştırırken ikinci bir terminalde
+([cloudflared'i indir](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)):
+
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+
+Sana `https://xxxx.trycloudflare.com` gibi bir adres verir; arkadaşlarına bunu gönder.
+Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`.)
+
+### 2) Kalıcı: bir sunucuya kur
+
+- **Render.com (ücretsiz):** Repoyu GitHub'a koy → Render'da *New + → Blueprint* → bu repoyu seç.
+  `render.yaml` hazır. (Ücretsiz planda 15 dk kimse girmezse uyur, ilk açılış ~1 dk sürebilir.)
+- **Railway / Fly.io / kendi VPS'in:** Hazır `Dockerfile` var:
+
+  ```bash
+  docker build -t watch-party .
+  ```
+
+  ```bash
+  docker run -d -p 3000:3000 --restart unless-stopped watch-party
+  ```
+
+> Odalar sunucu belleğinde tutulur; uygulamayı **tek kopya (instance)** olarak çalıştır.
+> Sunucu yeniden başlarsa açık odalar sıfırlanır (herkes aynı linkle tekrar girebilir).
+
+## Hangi videoyu nasıl izleriz?
+
+| Kaynak | Ne zaman? | Not |
+| --- | --- | --- |
+| **Yerel dosya** | Film/dizi izlemek için en iyisi | Herkeste aynı dosya olmalı. Kimseye yükleme yapılmaz. |
+| **Doğrudan link** | Videonun `.mp4`/`.webm`/`.m3u8` linki varsa | Sayfa linki değil, dosyanın kendisinin linki olmalı. Dropbox paylaşım linkleri otomatik çevrilir. |
+| **YouTube** | YouTube videoları | Sahibinin "gömülmeye izin verme" dediği videolar oynamaz. |
+
+**Format ipuçları:**
+
+- En sorunsuz format: **MP4 (H.264 video + AAC ses)**.
+- `.mkv` dosyalarında ses genelde AC3/DTS olur ve tarayıcıda **sessiz** oynar. Sesi AAC'ye çevirmek
+  (görüntüye dokunmadan, birkaç dakika sürer):
+
+  ```bash
+  ffmpeg -i film.mkv -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -b:a 192k film.mp4
+  ```
+
+- **Netflix, Disney+, Prime, BluTV vb.** DRM korumalı olduğu için bu tür bir siteye gömülemez,
+  ekran paylaşımında da siyah ekran verir. Bunlar için platformların kendi "birlikte izle" özelliklerini kullanın.
+
+> ⚖️ Telif hakkı korumalı içerikleri izinsiz paylaşmayın. Yerel dosya modunda her kişi kendi kopyasını kullanır;
+> uygulama hiçbir video dosyasını barındırmaz veya dağıtmaz.
+
+## Nasıl çalışıyor?
+
+```
+ Tarayıcı (Ali) ──┐                         ┌── Tarayıcı (Banu)
+   <video>/YouTube │  Socket.IO (WebSocket) │   <video>/YouTube
+                   └──►  Node.js sunucusu ◄──┘
+                         oda durumu:
+                         { playing, time, updatedAt }
+```
+
+1. **Tek doğruluk kaynağı sunucu.** Her oda için `{ oynuyor mu, kaçıncı saniye, ne zaman güncellendi }` tutulur.
+   Biri oynat/durdur/sar yaptığında sunucu durumu günceller ve odadaki herkese yayınlar.
+2. **Saat senkronizasyonu.** Her istemci NTP benzeri ölçümle sunucu saatiyle arasındaki farkı hesaplar.
+   Böylece "video şu an `time + (şimdi − updatedAt)` saniyesinde olmalı" herkeste aynı sonucu verir.
+3. **Kayma düzeltme döngüsü.** Her 500 ms'de yerel oynatıcının konumu beklenen konumla karşılaştırılır:
+   - < 0.15 sn → dokunma
+   - 0.15 – 1.5 sn → oynatma hızını %10'a kadar değiştirerek yumuşakça yakala
+   - > 1.5 sn → doğrudan doğru saniyeye atla
+4. **Yankı önleme.** Senkronizasyon için yapılan programatik play/pause/seek'ler tekrar sunucuya gönderilmez;
+   sadece kullanıcının kendi hareketleri yayınlanır.
+
+## Proje yapısı
+
+```
+server.js          Giriş noktası (PORT ortam değişkeni, varsayılan 3000)
+src/app.js         Express + Socket.IO: oda olayları, yetki, sahiplik devri
+src/rooms.js       Oda modeli ve girdi doğrulama
+public/index.html  Arayüz
+public/app.js      Senkronizasyon, sohbet, oda yönetimi
+public/player.js   Oynatıcı adaptörleri (HTML5 video, HLS, YouTube), altyazı çevirici
+test/              Sunucu entegrasyon testleri
+```
+
+## Test
+
+```bash
+npm test
+```
+
+## Yol haritası (fikirler)
+
+- 🎙️ Sesli / görüntülü sohbet (WebRTC) — şimdilik yanında Discord açmak en pratiği
+- 💬 Altyazıyı odadaki herkesle paylaşma
+- 🔐 Şifreli odalar
+- 🗄️ Redis ile kalıcı odalar ve birden fazla sunucu
+- ⏳ "Herkes yüklenene kadar bekle" (biri buffer'a girince odayı otomatik durdurma)

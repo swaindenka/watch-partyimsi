@@ -1,0 +1,413 @@
+'use strict';
+
+/*
+ * Oynatıcı adaptörleri. Hepsi aynı arayüzü sunar:
+ *   load(src) -> Promise, play() -> Promise|void, pause(), seek(t),
+ *   getTime(), getDuration(), isPaused(), isBuffering(), setRate(r), destroy()
+ *   ready (bool), kind ('html5' | 'youtube'), supportsRate (bool)
+ * Kullanıcının kendi yaptığı işlemler callback'lerle bildirilir:
+ *   onReady, onPlay, onPause, onSeek, onError
+ * Programatik seek'ler (senkronizasyon için yapılanlar) onSeek tetiklemez.
+ */
+(function (global) {
+  // ---------------------------------------------------------------- yardımcılar
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Betik yüklenemedi: ${src}`));
+      document.head.appendChild(s);
+    });
+  }
+
+  let hlsPromise = null;
+  function loadHls() {
+    if (global.Hls) return Promise.resolve(global.Hls);
+    if (!hlsPromise) {
+      hlsPromise = loadScript('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js')
+        .then(() => global.Hls)
+        .catch((err) => {
+          hlsPromise = null;
+          throw err;
+        });
+    }
+    return hlsPromise;
+  }
+
+  let ytPromise = null;
+  function loadYouTubeApi() {
+    if (global.YT && global.YT.Player) return Promise.resolve(global.YT);
+    if (!ytPromise) {
+      ytPromise = new Promise((resolve, reject) => {
+        const prev = global.onYouTubeIframeAPIReady;
+        global.onYouTubeIframeAPIReady = () => {
+          if (typeof prev === 'function') prev();
+          resolve(global.YT);
+        };
+        loadScript('https://www.youtube.com/iframe_api').catch((err) => {
+          ytPromise = null;
+          reject(err);
+        });
+      });
+    }
+    return ytPromise;
+  }
+
+  function isHlsUrl(url) {
+    try {
+      return /\.m3u8$/i.test(new URL(url).pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  function mediaErrorText(err) {
+    if (!err) return 'Video oynatılamadı.';
+    switch (err.code) {
+      case 1:
+        return 'Video yüklemesi iptal edildi.';
+      case 2:
+        return 'Ağ hatası: video indirilemedi.';
+      case 3:
+        return 'Video çözümlenemedi (codec desteklenmiyor olabilir).';
+      case 4:
+        return 'Bu video formatı/linki tarayıcıda oynatılamıyor. Doğrudan .mp4/.webm/.m3u8 linki gerekli.';
+      default:
+        return 'Video oynatılamadı.';
+    }
+  }
+
+  function ytErrorText(code) {
+    switch (code) {
+      case 2:
+        return 'Geçersiz YouTube video kimliği.';
+      case 5:
+        return 'Bu video HTML5 oynatıcıda açılamıyor.';
+      case 100:
+        return 'Video bulunamadı ya da gizli.';
+      case 101:
+      case 150:
+        return 'Video sahibi, başka sitelerde gömülerek oynatılmasına izin vermiyor.';
+      default:
+        return 'YouTube oynatıcı hatası.';
+    }
+  }
+
+  /** SRT -> WebVTT. VTT ise olduğu gibi döner. */
+  function toVtt(text) {
+    const clean = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+    if (/^WEBVTT/.test(clean)) return clean;
+    const body = clean.replace(/(\d{1,2}:\d{2}:\d{2}),(\d{1,3})/g, (_, hms, ms) => {
+      const parts = hms.split(':');
+      parts[0] = parts[0].padStart(2, '0');
+      return `${parts.join(':')}.${ms.padEnd(3, '0')}`;
+    });
+    return `WEBVTT\n\n${body}`;
+  }
+
+  /** Türkçe altyazılar çoğunlukla Windows-1254 kodlamalı olur; UTF-8 değilse onu dene. */
+  async function readSubtitleFile(file) {
+    const buf = await file.arrayBuffer();
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      return new TextDecoder('windows-1254').decode(buf);
+    }
+  }
+
+  // ---------------------------------------------------------------- HTML5 <video>
+
+  class Html5Player {
+    constructor(container, cb) {
+      this.kind = 'html5';
+      this.supportsRate = true;
+      this.ready = false;
+      this.cb = cb || {};
+      this.internalSeek = false;
+      this.buffering = false;
+
+      const v = document.createElement('video');
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      // Tam ekranı kendi düğmemizle sarmalayıcıya uyguluyoruz (sohbet balonları görünsün diye).
+      v.setAttribute('controlsList', 'nofullscreen noremoteplayback');
+      v.disablePictureInPicture = false;
+      container.appendChild(v);
+      this.video = v;
+
+      this._listeners = [];
+      const on = (ev, fn) => {
+        v.addEventListener(ev, fn);
+        this._listeners.push([ev, fn]);
+      };
+      on('loadedmetadata', () => {
+        if (this.ready) return;
+        this.ready = true;
+        this.cb.onReady && this.cb.onReady();
+      });
+      on('play', () => this.cb.onPlay && this.cb.onPlay());
+      on('pause', () => this.cb.onPause && this.cb.onPause());
+      on('seeked', () => {
+        if (this.internalSeek) {
+          this.internalSeek = false;
+          return;
+        }
+        this.cb.onSeek && this.cb.onSeek();
+      });
+      on('waiting', () => (this.buffering = true));
+      on('playing', () => (this.buffering = false));
+      on('canplay', () => (this.buffering = false));
+      on('error', () => this.cb.onError && this.cb.onError(mediaErrorText(v.error)));
+    }
+
+    async load(src) {
+      const v = this.video;
+      if (src.file) {
+        this.objectUrl = URL.createObjectURL(src.file);
+        v.src = this.objectUrl;
+        return;
+      }
+      if (isHlsUrl(src.url) && !v.canPlayType('application/vnd.apple.mpegurl')) {
+        const Hls = await loadHls();
+        if (this.destroyed) return;
+        if (!Hls.isSupported()) throw new Error('Bu tarayıcı HLS (.m3u8) oynatmayı desteklemiyor.');
+        this.hls = new Hls({ enableWorker: true });
+        this.hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data && data.fatal) this.cb.onError && this.cb.onError('HLS yayını yüklenemedi.');
+        });
+        this.hls.loadSource(src.url);
+        this.hls.attachMedia(v);
+        return;
+      }
+      v.src = src.url;
+    }
+
+    play() {
+      return this.video.play();
+    }
+    pause() {
+      this.video.pause();
+    }
+    seek(t) {
+      this.internalSeek = true;
+      this.video.currentTime = t;
+    }
+    getTime() {
+      return this.video.currentTime || 0;
+    }
+    getDuration() {
+      const d = this.video.duration;
+      return Number.isFinite(d) ? d : 0;
+    }
+    isPaused() {
+      return this.video.paused;
+    }
+    isBuffering() {
+      return this.buffering || this.video.seeking || this.video.readyState < 3;
+    }
+    setRate(r) {
+      if (Math.abs(this.video.playbackRate - r) > 0.001) this.video.playbackRate = r;
+    }
+
+    setSubtitles(vttText, label) {
+      const v = this.video;
+      v.querySelectorAll('track').forEach((t) => t.remove());
+      if (this.trackUrl) URL.revokeObjectURL(this.trackUrl);
+      this.trackUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = label || 'Altyazı';
+      track.srclang = 'tr';
+      track.src = this.trackUrl;
+      track.default = true;
+      v.appendChild(track);
+      // Bazı tarayıcılar default'u görmezden gelir; açıkça göster.
+      setTimeout(() => {
+        for (const tt of v.textTracks) tt.mode = 'showing';
+      }, 0);
+    }
+
+    enterNativeFullscreen() {
+      if (this.video.webkitEnterFullscreen) this.video.webkitEnterFullscreen();
+    }
+
+    destroy() {
+      this.destroyed = true;
+      for (const [ev, fn] of this._listeners) this.video.removeEventListener(ev, fn);
+      if (this.hls) this.hls.destroy();
+      this.video.pause();
+      this.video.removeAttribute('src');
+      this.video.load();
+      this.video.remove();
+      if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
+      if (this.trackUrl) URL.revokeObjectURL(this.trackUrl);
+    }
+  }
+
+  // ---------------------------------------------------------------- YouTube
+
+  // YT.PlayerState değerleri
+  const YT_ENDED = 0;
+  const YT_PLAYING = 1;
+  const YT_PAUSED = 2;
+  const YT_BUFFERING = 3;
+
+  class YouTubePlayer {
+    constructor(container, cb) {
+      this.kind = 'youtube';
+      this.supportsRate = false; // YouTube sadece 0.25'lik adımlarla hız değiştirir; sert seek kullanılır
+      this.ready = false;
+      this.cb = cb || {};
+      this.state = -1;
+      this.wantPlaying = false;
+      this.internalUntil = 0;
+      this.el = document.createElement('div');
+      this.wrap = document.createElement('div');
+      this.wrap.className = 'yt-wrap';
+      this.wrap.appendChild(this.el);
+      container.appendChild(this.wrap);
+    }
+
+    async load({ videoId }) {
+      const YT = await loadYouTubeApi();
+      if (this.destroyed) return;
+      await new Promise((resolve) => {
+        this.player = new YT.Player(this.el, {
+          videoId,
+          width: '100%',
+          height: '100%',
+          playerVars: { playsinline: 1, rel: 0, fs: 0, modestbranding: 1, origin: location.origin },
+          events: {
+            onReady: () => {
+              if (this.destroyed) return;
+              this.ready = true;
+              this._startSeekWatcher();
+              resolve();
+              this.cb.onReady && this.cb.onReady();
+            },
+            onStateChange: (e) => this._onState(e.data),
+            onError: (e) => this.cb.onError && this.cb.onError(ytErrorText(e.data)),
+          },
+        });
+      });
+    }
+
+    _onState(s) {
+      this.state = s;
+      if (s === YT_PLAYING) {
+        // YouTube, başlamamış videoda seekTo çağrılınca kendiliğinden oynamaya başlar.
+        // Senkronizasyon için yaptığımız seek'ten kaynaklanıyorsa geri durdur ve kimseye bildirme.
+        if (!this.wantPlaying && performance.now() < this.internalUntil) {
+          this.player.pauseVideo();
+          return;
+        }
+        this.wantPlaying = true;
+        this.cb.onPlay && this.cb.onPlay();
+      } else if (s === YT_PAUSED || s === YT_ENDED) {
+        this.wantPlaying = false;
+        this.cb.onPause && this.cb.onPause();
+      }
+    }
+
+    /** YouTube seek olayı yayınlamaz; zaman sıçramalarını izleyerek kullanıcı seek'lerini yakalarız. */
+    _startSeekWatcher() {
+      let lastT = this.getTime();
+      let lastAt = performance.now();
+      this.watcher = setInterval(() => {
+        const t = this.getTime();
+        const at = performance.now();
+        const advancing = this.state === YT_PLAYING;
+        const predicted = lastT + (advancing ? (at - lastAt) / 1000 : 0);
+        if (Math.abs(t - predicted) > 1.2 && at > this.internalUntil) {
+          this.cb.onSeek && this.cb.onSeek();
+        }
+        lastT = t;
+        lastAt = at;
+      }, 400);
+    }
+
+    play() {
+      this.wantPlaying = true;
+      this.player.playVideo();
+    }
+    pause() {
+      this.wantPlaying = false;
+      this.player.pauseVideo();
+    }
+    seek(t) {
+      this.internalUntil = performance.now() + 1500;
+      this.player.seekTo(t, true);
+    }
+    getTime() {
+      return (this.player && this.player.getCurrentTime && this.player.getCurrentTime()) || 0;
+    }
+    getDuration() {
+      return (this.player && this.player.getDuration && this.player.getDuration()) || 0;
+    }
+    isPaused() {
+      return this.state !== YT_PLAYING && this.state !== YT_BUFFERING;
+    }
+    isBuffering() {
+      return this.state === YT_BUFFERING;
+    }
+    setRate() {}
+
+    destroy() {
+      this.destroyed = true;
+      clearInterval(this.watcher);
+      try {
+        if (this.player && this.player.destroy) this.player.destroy();
+      } catch {
+        /* yoksay */
+      }
+      this.wrap.remove();
+    }
+  }
+
+  // ---------------------------------------------------------------- link çözümleme
+
+  /** Kullanıcının yapıştırdığı metinden kaynak üretir. */
+  function parseSourceInput(input) {
+    const text = (input || '').trim();
+    if (!text) return null;
+    let u;
+    try {
+      u = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+    } catch {
+      return null;
+    }
+    const host = u.hostname.replace(/^(www|m|music)\./, '');
+    let videoId = null;
+    if (host === 'youtu.be') videoId = u.pathname.split('/')[1];
+    else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      if (u.pathname === '/watch') videoId = u.searchParams.get('v');
+      else {
+        const m = u.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?#]+)/);
+        if (m) videoId = m[1];
+      }
+    }
+    if (videoId) {
+      return /^[A-Za-z0-9_-]{11}$/.test(videoId) ? { type: 'youtube', videoId } : null;
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    // Dropbox paylaşım linklerini doğrudan indirme linkine çevir
+    if (/(^|\.)dropbox\.com$/.test(u.hostname)) {
+      u.searchParams.delete('dl');
+      u.searchParams.set('raw', '1');
+    }
+    return { type: 'url', url: u.href };
+  }
+
+  global.WP = {
+    Html5Player,
+    YouTubePlayer,
+    parseSourceInput,
+    toVtt,
+    readSubtitleFile,
+    loadYouTubeApi,
+  };
+})(window);

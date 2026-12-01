@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0f1117" />
+    <title>Watch Party — Arkadaşlarla birlikte izle</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🍿</text></svg>"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <!-- ============================== GİRİŞ ============================== -->
+    <section id="home" class="home">
+      <div class="card">
+        <h1>🍿 Watch Party</h1>
+        <p class="muted">Arkadaşlarınla aynı anda, saniyesi saniyesine senkronize film izle.</p>
+        <p id="inviteNote" class="invite" hidden></p>
+
+        <label class="field">
+          <span>Adın</span>
+          <input id="nameInput" maxlength="24" placeholder="ör. Ayşe" autocomplete="nickname" />
+        </label>
+
+        <button id="createBtn" class="primary big">✨ Yeni oda oluştur</button>
+
+        <div class="divider"><span>veya koda katıl</span></div>
+
+        <form id="joinForm" class="row">
+          <input id="codeInput" placeholder="Oda kodu (ör. k7m2qx)" maxlength="32" autocomplete="off" spellcheck="false" />
+          <button type="submit" id="joinBtn">Katıl</button>
+        </form>
+
+        <p id="homeError" class="error" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <!-- ============================== ODA ============================== -->
+    <section id="room" class="room" hidden>
+      <header class="topbar">
+        <div class="brand">🍿 <span class="muted">Oda</span> <code id="roomCode"></code></div>
+        <div class="actions">
+          <button id="copyLinkBtn" title="Davet linkini kopyala">🔗 Davet linki</button>
+          <label id="modeWrap" class="toggle" hidden title="Açıkken sadece sen oynat/durdur/sar yapabilirsin">
+            <input type="checkbox" id="hostOnlyToggle" /> <span>Sadece ben kontrol edeyim</span>
+          </label>
+          <span id="modeBadge" class="badge" hidden>🔒 Kontrol oda sahibinde</span>
+          <button id="leaveBtn" class="ghost">Ayrıl</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <div class="stage">
+          <div id="playerWrap" class="player-wrap">
+            <div id="playerHost" class="player-host"></div>
+
+            <div id="placeholder" class="overlay placeholder">
+              <div>
+                <div class="big-emoji">🎬</div>
+                <p><b>Henüz video seçilmedi.</b></p>
+                <p class="muted">Aşağıya bir YouTube ya da doğrudan video linki yapıştır veya bilgisayarından bir dosya seç.</p>
+              </div>
+            </div>
+
+            <div id="filePrompt" class="overlay" hidden>
+              <div>
+                <div class="big-emoji">📁</div>
+                <p>Bu odada <b>yerel dosya</b> izleniyor:</p>
+                <p class="file-title" id="fileTitle"></p>
+                <p class="muted small">
+                  Herkes aynı filmin kendi kopyasını seçer; sadece oynatma senkronize edilir, dosya kimseye yüklenmez.
+                </p>
+                <label class="button primary">
+                  Kendi kopyamı seç
+                  <input type="file" id="fileJoinInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div id="errorOverlay" class="overlay error-overlay" hidden>
+              <div>
+                <div class="big-emoji">⚠️</div>
+                <p id="errorText"></p>
+              </div>
+            </div>
+
+            <button id="unlockOverlay" class="overlay unlock" hidden>
+              <span>▶</span>
+              <b>Senkronize olmak için tıkla</b>
+              <small class="muted">Tarayıcın otomatik oynatmaya izin vermedi.</small>
+            </button>
+
+            <div id="replacedOverlay" class="overlay" hidden>
+              <div>
+                <p><b>Bu oda başka bir sekmede açıldı.</b></p>
+                <button id="resumeHereBtn" class="primary">Burada devam et</button>
+              </div>
+            </div>
+
+            <div id="floaters" class="floaters" aria-hidden="true"></div>
+            <div id="toasts" class="toasts" aria-live="polite"></div>
+            <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)">⛶</button>
+          </div>
+
+          <div class="sourcebar" id="sourceBar">
+            <form id="sourceForm" class="row grow">
+              <input
+                id="sourceInput"
+                placeholder="YouTube linki ya da doğrudan video linki (.mp4, .webm, .m3u8)"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="submit" class="primary">Oynat</button>
+            </form>
+            <label class="button" id="fileBtn" title="Bilgisayarındaki bir video dosyasını aç">
+              📁 Dosya
+              <input type="file" id="fileInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+            </label>
+            <label class="button" id="subBtn" title="Kendi ekranına .srt / .vtt altyazı ekle">
+              💬 Altyazı
+              <input type="file" id="subInput" accept=".srt,.vtt,text/vtt" hidden />
+            </label>
+          </div>
+
+          <div class="statusline">
+            <span id="nowPlaying" class="muted"></span>
+            <span id="syncInfo" class="muted"></span>
+            <span id="connInfo" class="conn"></span>
+          </div>
+        </div>
+
+        <aside class="sidebar">
+          <div class="panel">
+            <h2>İzleyenler <span id="userCount" class="pill"></span></h2>
+            <ul id="userList" class="users"></ul>
+          </div>
+
+          <div class="panel chat">
+            <h2>Sohbet</h2>
+            <ul id="messages" class="messages"></ul>
+            <div id="reactions" class="reactions"></div>
+            <form id="chatForm" class="row">
+              <input id="chatInput" placeholder="Mesaj yaz…" maxlength="500" autocomplete="off" />
+              <button type="submit">Gönder</button>
+            </form>
+          </div>
+        </aside>
+      </main>
+    </section>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/player.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

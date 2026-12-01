@@ -1,0 +1,9 @@
+# Render.com'a tek tıkla kurulum için (New + > Blueprint > bu repoyu seç)
+services:
+  - type: web
+    name: watch-partyimsi
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
