@@ -387,7 +387,7 @@
     toggle.hidden = !state.subtitle;
     toggle.textContent = state.subtitleHidden ? '💬 Altyazıyı göster' : '🙈 Altyazıyı gizle';
     const search = $('#subSearchBtn');
-    search.hidden = !state.features.opensubtitles || !s || s.type === 'youtube';
+    search.hidden = !s || s.type === 'youtube'; // özellik kapalıysa da görünür; tıklayınca nedenini açıklar
     search.disabled = !canUpload;
     if (!canUpload && $('#subsDialog').open) $('#subsDialog').close();
   }
@@ -843,6 +843,10 @@
 
   $('#subSearchBtn').addEventListener('click', () => {
     if (!canControl()) return denyControl();
+    const enabled = Boolean(state.features.opensubtitles);
+    $('#subsDisabled').hidden = enabled;
+    for (const id of ['#subsForm', '#subsStatus', '#subsResults', '#subsFooter']) $(id).hidden = !enabled;
+    if (!enabled) return $('#subsDialog').showModal();
     $('#subsLang').value = state.subtitleLang;
     $('#subsQuery').value = '';
     $('#subsDialog').showModal();

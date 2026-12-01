@@ -27,9 +27,14 @@ const watchParty = createApp({
 
 watchParty.listen(PORT, HOST).then(() => {
   console.log(`🍿 Watch Party çalışıyor: http://localhost:${PORT}`);
-  if (process.env.OPENSUBTITLES_API_KEY) {
+  if (watchParty.opensubtitles) {
     const login = process.env.OPENSUBTITLES_USERNAME ? 'hesapla' : 'hesapsız (indirme hakkı düşük olabilir)';
     console.log(`💬 OpenSubtitles otomatik altyazı açık — varsayılan dil: ${process.env.SUBTITLE_LANGUAGE || 'tr'}, ${login}`);
+    // Ayarlar gerçekten çalışıyor mu? Sonucu loga yaz (Render > Logs'ta görünür).
+    watchParty.opensubtitles
+      .checkConnection()
+      .then((msg) => console.log(`✅ OpenSubtitles bağlantı testi: ${msg}`))
+      .catch((err) => console.log(`❌ OpenSubtitles bağlantı testi başarısız: ${err.message}`));
   } else {
     console.log('💬 OpenSubtitles kapalı (OPENSUBTITLES_API_KEY tanımlı değil). Elle altyazı yükleme çalışır.');
   }

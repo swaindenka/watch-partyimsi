@@ -16,7 +16,7 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
   - **Doğrudan video linki** (`.mp4`, `.webm`, `.m3u8` HLS yayını)
   - **Yerel dosya:** Herkes aynı filmin kendi kopyasını seçer, sadece oynatma senkronize edilir.
     Dosya hiçbir yere yüklenmez → sunucu masrafı yok, kalite kaybı yok.
-- **Paylaşılan altyazı:** Biri `.srt` / `.vtt` yükler, odadaki **herkeste otomatik açılır** — sonradan katılanlar
+- **Paylaşılan altyazı:** Biri **📄 Altyazı yükle** ile `.srt` / `.vtt` yükler, odadaki **herkeste otomatik açılır** — sonradan katılanlar
   ve sayfayı yenileyenler dahil. İsteyen sadece kendi ekranında gizleyebilir. Türkçe karakterli
   (Windows-1254) SRT'ler de doğru açılır. Video değişince altyazı kalkar. YouTube'da oynatıcının kendi CC'si kullanılır.
 - **Otomatik altyazı (OpenSubtitles):** Video açılınca adına ve dosyanın parmak izine göre **Türkçe** altyazı
@@ -59,7 +59,15 @@ Bu özellik isteğe bağlıdır; ayarlanmazsa uygulama altyazısız (elle yükle
    Kullanıcı adı/şifre isteğe bağlı görünse de **önerilir**: altyazı indirmek için giriş gerekebilir ve günlük
    indirme hakkını artırır. (`.env` dosyası git'e eklenmez; `.env` okuma Node 20.12+ ister, daha eskisinde
    bu değişkenleri terminalde tanımla.)
-4. `npm start` — açılışta `💬 OpenSubtitles otomatik altyazı açık` yazısını görmelisin.
+4. `npm start` — açılışta şu iki satırı görmelisin (Render'da: *Logs* sekmesi):
+
+   ```
+   💬 OpenSubtitles otomatik altyazı açık — varsayılan dil: tr, hesapla
+   ✅ OpenSubtitles bağlantı testi: API anahtarı geçerli, "…" hesabıyla giriş başarılı
+   ```
+
+   `❌ … bağlantı testi başarısız` görürsen yanındaki mesaj sorunu söyler (yanlış anahtar, yanlış şifre vb.).
+   Sitenin `/healthz` adresi de durumu gösterir (`"opensubtitles": {"enabled": true, …}`); gizli bilgi içermez.
 
 Render'da: servis sayfası → *Environment* → aynı değişkenleri ekle (`render.yaml` bunları zaten soruyor).
 

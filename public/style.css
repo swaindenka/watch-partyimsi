@@ -662,6 +662,18 @@ select {
 .sub-name {
   overflow-wrap: anywhere;
 }
+.subs-disabled {
+  background: #ffc8571a;
+  border: 1px solid #ffc85755;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.subs-disabled a {
+  color: var(--accent2);
+}
 .match {
   display: inline-block;
   margin-right: 6px;

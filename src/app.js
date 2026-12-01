@@ -57,7 +57,22 @@ function createApp(options = {}) {
   app.get('/healthz', (req, res) => {
     let users = 0;
     for (const r of rooms.values()) users += r.users.size;
-    res.json({ ok: true, rooms: rooms.size, users });
+    res.json({
+      ok: true,
+      version: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || require('../package.json').version,
+      rooms: rooms.size,
+      users,
+      // Teşhis: otomatik altyazı açık mı, hesapla mı, son hata ne? (gizli bilgi içermez)
+      opensubtitles: os
+        ? {
+            enabled: true,
+            account: Boolean(subOpts.username && subOpts.password),
+            language: defaultLang,
+            remainingDownloads: os.remaining ?? os.allowedDownloads,
+            lastError: os.lastError,
+          }
+        : { enabled: false, reason: 'OPENSUBTITLES_API_KEY tanımlı değil' },
+    });
   });
   app.use(express.static(PUBLIC_DIR));
   // Davet linkleri: /r/<oda-kodu> -> aynı tek sayfalık uygulama
@@ -455,6 +470,7 @@ function createApp(options = {}) {
     server,
     io,
     rooms,
+    opensubtitles: os,
     listen(port, host) {
       return new Promise((resolve) => server.listen(port, host, () => resolve(server.address())));
     },
