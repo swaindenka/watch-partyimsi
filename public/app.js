@@ -1,7 +1,8 @@
 'use strict';
 
 (function () {
-  const { Html5Player, YouTubePlayer, parseSourceInput, toVtt, readSubtitleFile, openSubtitlesHash } = window.WP;
+  const { Html5Player, YouTubePlayer, parseSourceInput, toVtt, readSubtitleFile, openSubtitlesHash, computeSync, ratioLabel } =
+    window.WP;
   const $ = (sel) => document.querySelector(sel);
 
   // ------------------------------------------------------------------ ayarlar
@@ -246,6 +247,14 @@
     else toast(`💬 ${by} altyazı ekledi`);
   });
 
+  socket.on('subtitleSync', ({ subtitleId, sync, by, byId }) => {
+    if (!state.subtitle || state.subtitle.id !== subtitleId) return;
+    state.subtitle.sync = sync;
+    applySubtitleToPlayer();
+    if ($('#syncDialog').open) renderSyncDialog();
+    if (state.me && byId !== state.me.id) toast(`⏱ ${by} altyazı zamanlamasını ayarladı (${describeSync(sync)})`);
+  });
+
   socket.on('playback', ({ playback, action, by, byId }) => {
     state.pb = playback;
     reconcile(true);
@@ -366,10 +375,16 @@
     if (!p || p.kind !== 'html5' || !p.ready) return;
     const sub = state.subtitle;
     if (sub && sub.sourceId === state.playerSourceId) {
+      const syncKey = JSON.stringify(sub.sync || null);
       if (p.subtitleId !== sub.id) {
-        p.setSubtitles(sub.vtt, sub.label, !state.subtitleHidden);
+        p.setSubtitles(sub.vtt, sub.label, !state.subtitleHidden, sub.sync);
         p.subtitleId = sub.id;
+        p.subtitleSyncKey = syncKey;
       } else {
+        if (p.subtitleSyncKey !== syncKey) {
+          p.setSubtitleSync(sub.sync);
+          p.subtitleSyncKey = syncKey;
+        }
         p.setSubtitlesVisible(!state.subtitleHidden);
       }
     } else if (p.subtitleId) {
@@ -386,6 +401,10 @@
     const toggle = $('#subToggleBtn');
     toggle.hidden = !state.subtitle;
     toggle.textContent = state.subtitleHidden ? '💬 Altyazıyı göster' : '🙈 Altyazıyı gizle';
+    const syncBtn = $('#subSyncBtn');
+    syncBtn.hidden = !state.subtitle;
+    syncBtn.disabled = !canUpload;
+    if ((!state.subtitle || !canUpload) && $('#syncDialog').open) $('#syncDialog').close();
     const search = $('#subSearchBtn');
     search.hidden = !s || s.type === 'youtube'; // özellik kapalıysa da görünür; tıklayınca nedenini açıklar
     search.disabled = !canUpload;
@@ -868,6 +887,114 @@
   $('#subsDialog').addEventListener('click', (e) => {
     if (e.target === e.currentTarget) e.currentTarget.close(); // dışına tıklayınca kapat
   });
+
+  // ------------------------------------------------------------------ altyazı zamanlaması
+
+  function describeSync(sync) {
+    const off = (sync && sync.offset) || 0;
+    const parts = [];
+    if (Math.abs(off) < 0.005) parts.push('kaydırma yok');
+    else parts.push(`${off > 0 ? '+' : '−'}${Math.abs(off).toFixed(2)} sn (${off > 0 ? 'geciktirildi' : 'öne alındı'})`);
+    const fps = ratioLabel(sync && sync.ratio);
+    if (fps) parts.push(`hız düzeltmesi: ${fps}`);
+    return parts.join(' · ');
+  }
+
+  function currentSync() {
+    return (state.subtitle && state.subtitle.sync) || { offset: 0, ratio: 1, anchor: null };
+  }
+
+  function sendSync(sync) {
+    if (!state.subtitle) return;
+    if (!canControl()) return denyControl();
+    // Hızlı art arda basışlar kaybolmasın diye önce yerelde uygula, sunucu herkese dağıtır
+    state.subtitle.sync = sync;
+    applySubtitleToPlayer();
+    renderSyncDialog();
+    emit('subtitle:sync', { subtitleId: state.subtitle.id, ...sync });
+  }
+
+  let syncListAt = -1;
+  function renderSyncDialog() {
+    const sync = currentSync();
+    $('#syncStatus').textContent = `Şu an: ${describeSync(sync)}`;
+    const list = $('#syncCues');
+    list.innerHTML = '';
+    const p = state.player;
+    if (!p || !p.subCues) {
+      list.innerHTML = '<li class="muted small">Altyazı bu oynatıcıda yüklü değil.</li>';
+      return;
+    }
+    const now = p.getTime();
+    syncListAt = now;
+    const ratio = sync.ratio || 1;
+    const offset = sync.offset || 0;
+    const origNow = (now - offset) / ratio; // altyazı dosyasındaki karşılığı
+    const near = p.subCues
+      .filter((c) => Math.abs(c.start - origNow) <= 90)
+      .sort((a, b) => Math.abs(a.start - origNow) - Math.abs(b.start - origNow))
+      .slice(0, 14)
+      .sort((a, b) => a.start - b.start);
+    if (!near.length) {
+      list.innerHTML = '<li class="muted small">Bu civarda replik yok. ±5 sn ile yaklaştırıp tekrar dene.</li>';
+      return;
+    }
+    for (const c of near) {
+      const shownAt = c.start * ratio + offset;
+      const diff = shownAt - now;
+      const when =
+        now >= shownAt && now <= c.end * ratio + offset
+          ? 'şu an ekranda'
+          : diff > 0
+            ? `${diff.toFixed(1)} sn sonra çıkacak`
+            : `${(-diff).toFixed(1)} sn önce çıktı`;
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const text = document.createElement('span');
+      text.className = 'cue-text';
+      text.textContent = c.text.replace(/<[^>]+>/g, '').replace(/\n/g, ' / ');
+      const meta = document.createElement('small');
+      meta.className = 'muted';
+      meta.textContent = when;
+      btn.append(text, meta);
+      btn.addEventListener('click', () => {
+        const prev = currentSync();
+        const next = computeSync(prev, p.getTime(), c.start);
+        sendSync(next);
+        const fps = Math.abs(next.ratio - (prev.ratio || 1)) > 1e-9 ? ratioLabel(next.ratio) : null;
+        toast(fps ? `🎯 Eşitlendi, FPS farkı da düzeltildi (${fps})` : '🎯 Eşitlendi');
+      });
+      li.append(btn);
+      list.append(li);
+    }
+  }
+
+  $('#subSyncBtn').addEventListener('click', () => {
+    if (!canControl()) return denyControl();
+    renderSyncDialog();
+    $('#syncDialog').showModal();
+  });
+
+  for (const b of document.querySelectorAll('#syncDialog [data-nudge]')) {
+    b.addEventListener('click', () => {
+      const prev = currentSync();
+      const delta = Number(b.dataset.nudge);
+      // Eşleme noktasını da kaydır ki sonraki "replik seç" doğru FPS hesabı yapsın
+      const anchor = prev.anchor ? { video: Math.max(0, prev.anchor.video + delta), cue: prev.anchor.cue } : null;
+      sendSync({ offset: (prev.offset || 0) + delta, ratio: prev.ratio || 1, anchor });
+    });
+  }
+  $('#syncResetBtn').addEventListener('click', () => sendSync({ offset: 0, ratio: 1, anchor: null }));
+  $('#syncCloseBtn').addEventListener('click', () => $('#syncDialog').close());
+  $('#syncDialog').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.close();
+  });
+  // Video durdurulunca listeyi o ana göre tazele (oynarken sabit kalsın ki tıklaması kolay olsun)
+  setInterval(() => {
+    const p = state.player;
+    if ($('#syncDialog').open && p && p.isPaused() && Math.abs(p.getTime() - syncListAt) > 0.3) renderSyncDialog();
+  }, 500);
 
   $('#chatForm').addEventListener('submit', (e) => {
     e.preventDefault();

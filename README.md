@@ -22,6 +22,9 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **Otomatik altyazı (OpenSubtitles):** Video açılınca adına ve dosyanın parmak izine göre **Türkçe** altyazı
   otomatik bulunur ve herkese yüklenir. Beğenmezsen **🔎 Altyazı bul** ile listeden başkasını seç ya da dili değiştir.
   ([Kurulum](#otomatik-altyazı-opensubtitles))
+- **⏱ Altyazı zamanlaması:** Altyazı konuşmayla uyuşmuyorsa ±0.5 / ±5 sn düğmeleriyle ya da "duyduğun repliği seç"
+  ile herkes için düzelt; ilerledikçe kayıyorsa (FPS farkı) o da otomatik düzeltilir.
+  ([Nasıl?](#altyazı-konuşmayla-uyuşmuyorsa))
 - **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.
@@ -87,6 +90,21 @@ Diğer ayrıntılar:
 - `index.m3u8` gibi anlamsız link adlarında otomatik arama yapılmaz; pencereden film adını yazarak arayabilirsin.
 - OpenSubtitles'ın **günlük indirme sınırı** vardır (hesap türüne göre değişir; ücretsiz hesapta düşüktür).
   Kalan hak arama penceresinde gösterilir. Aynı altyazıyı tekrar seçmek hak harcamaz (sunucu yeniden başlayana kadar).
+
+## Altyazı konuşmayla uyuşmuyorsa
+
+Altyazı başka bir sürüm (farklı açılış/logo, farklı kare hızı) için hazırlanmışsa kayar. **⏱ Zamanlama** düğmesi
+(altyazı yüklüyken görünür) ile düzeltilir; ayar odadaki herkese uygulanır ve sonradan katılanlara da gider.
+
+- **Hep aynı miktarda kayıksa:** Altyazı konuşmadan **önce** çıkıyorsa **+**, **sonra** çıkıyorsa **−** düğmelerine bas.
+- **En hassası:** Bir replik başladığı anda videoyu durdur, pencerede o repliğe tıkla. Kayma tam olarak hesaplanır.
+- **Başta uyup ilerledikçe kayıyorsa** (ör. altyazı 23.976 fps, video 25 fps için): filmin en az 5 dakika ilerisinde
+  aynı şeyi bir kez daha yap. İki nokta arasındaki farktan FPS dönüşümü (23.976↔25, 24↔25, 23.976↔24) bulunur ve
+  uygulanır. Fark bilinen bir FPS dönüşümüne uymuyorsa (ör. sürümler arası kesilmiş sahne) sadece kaydırma yapılır.
+- **Sıfırla** ile orijinal zamanlamaya dönülür. Yeni altyazı yüklenince zamanlama da sıfırlanır.
+
+> İpucu: Kaymanın en kesin çözümü doğru altyazı. Filmi **📁 Dosya** ile açarsan otomatik arama dosyanın parmak izini
+> kullanır; "✓ dosyanla birebir" işaretli altyazılar zaten uyumludur.
 
 ## Arkadaşların internetten nasıl bağlanacak?
 

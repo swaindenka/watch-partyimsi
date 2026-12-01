@@ -123,6 +123,7 @@
               <input type="file" id="subInput" accept=".srt,.vtt,text/vtt" hidden />
             </label>
             <button type="button" id="subSearchBtn" title="OpenSubtitles'ta altyazı ara" hidden>🔎 Altyazı bul</button>
+            <button type="button" id="subSyncBtn" title="Altyazı konuşmayla uyuşmuyorsa ayarla" hidden>⏱ Zamanlama</button>
             <button type="button" id="subToggleBtn" class="ghost" title="Sadece kendi ekranında" hidden>🙈 Altyazıyı gizle</button>
           </div>
 
@@ -176,6 +177,35 @@
       <ul id="subsResults" class="subs-results"></ul>
       <p id="subsFooter" class="muted small">
         Seçtiğin altyazı odadaki herkese yüklenir. ✓ işaretliler senin dosyanla birebir aynı sürüm için yapılmıştır.
+      </p>
+    </dialog>
+
+    <!-- ============================== ALTYAZI ZAMANLAMASI ============================== -->
+    <dialog id="syncDialog" class="subs-dialog">
+      <div class="dialog-head">
+        <h2>⏱ Altyazı zamanlaması</h2>
+        <button type="button" class="ghost tiny" id="syncCloseBtn" aria-label="Kapat">✕</button>
+      </div>
+      <p id="syncStatus" class="sync-status"></p>
+
+      <div class="sync-nudge">
+        <button type="button" data-nudge="-5">−5 sn</button>
+        <button type="button" data-nudge="-0.5">−0.5 sn</button>
+        <button type="button" data-nudge="0.5">+0.5 sn</button>
+        <button type="button" data-nudge="5">+5 sn</button>
+        <button type="button" id="syncResetBtn" class="ghost">Sıfırla</button>
+      </div>
+      <p class="muted small">
+        Altyazı konuşmadan <b>önce</b> çıkıyorsa <b>+</b>, konuşmadan <b>sonra</b> çıkıyorsa <b>−</b> bas.
+        Ayar odadaki herkese uygulanır.
+      </p>
+
+      <h3>🎯 En hassası: duyduğun repliği seç</h3>
+      <p class="muted small">Bir replik başladığı anda videoyu durdur, sonra aşağıdan o repliğe tıkla.</p>
+      <ul id="syncCues" class="sync-cues"></ul>
+      <p class="muted small">
+        Başta uyup ilerledikçe yine kayıyorsa (FPS farkı): en az 5 dakika sonra bir kez daha repliğe tıkla, hız farkı da
+        otomatik düzeltilir.
       </p>
     </dialog>
 

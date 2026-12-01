@@ -16,6 +16,7 @@ const {
   cleanTime,
   cleanSource,
   cleanSubtitle,
+  cleanSubtitleSync,
   allowRate,
 } = require('./rooms');
 const { OpenSubtitlesClient } = require('./opensubtitles');
@@ -93,7 +94,15 @@ function createApp(options = {}) {
   // ------------------------------------------------------------ altyazı yardımcıları
 
   function setRoomSubtitle(room, sub, { by, byId = null, auto = false, note = '' }) {
-    room.subtitle = { id: randomCode(8), sourceId: room.source.id, label: sub.label, vtt: sub.vtt, by, auto };
+    room.subtitle = {
+      id: randomCode(8),
+      sourceId: room.source.id,
+      label: sub.label,
+      vtt: sub.vtt,
+      by,
+      auto,
+      sync: { offset: 0, ratio: 1, anchor: null },
+    };
     io.to(room.id).emit('subtitle', { subtitle: room.subtitle, by, byId, auto });
     systemMessage(
       room,
@@ -341,6 +350,24 @@ function createApp(options = {}) {
       if (!allowRate(user, 'subtitle', 4, 10_000)) return ack({ error: 'Biraz yavaş 🙂' });
 
       setRoomSubtitle(room, sub, { by: user.name, byId: user.id });
+      ack({ ok: true });
+    });
+
+    // Altyazı zamanlaması (kaydırma / FPS oranı): herkese uygulanır
+    socket.on('subtitle:sync', (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      if (!c) return ack({ error: 'Odada değilsin.' });
+      const { room, user } = c;
+      if (!room.canControl(user)) return ack({ error: 'Altyazı zamanlamasını şu an sadece oda sahibi ayarlayabilir.' });
+      if (!room.subtitle || !payload || payload.subtitleId !== room.subtitle.id) {
+        return ack({ error: 'Bu altyazı artık geçerli değil.' });
+      }
+      const sync = cleanSubtitleSync(payload);
+      if (!sync) return ack({ error: 'Geçersiz zamanlama.' });
+      if (!allowRate(user, 'subtitle:sync', 25, 10_000)) return ack({ error: 'Biraz yavaş 🙂' });
+      room.subtitle.sync = sync;
+      io.to(room.id).emit('subtitleSync', { subtitleId: room.subtitle.id, sync, by: user.name, byId: user.id });
       ack({ ok: true });
     });
 

@@ -674,6 +674,44 @@ select {
 .subs-disabled a {
   color: var(--accent2);
 }
+.sync-status {
+  font-weight: 600;
+  color: var(--accent2);
+}
+.sync-nudge {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.subs-dialog h3 {
+  margin: 6px 0 0;
+  font-size: 15px;
+}
+.sync-cues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  max-height: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sync-cues button {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+  gap: 12px;
+  background: var(--bg2);
+}
+.cue-text {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.sync-cues small {
+  flex: none;
+}
 .match {
   display: inline-block;
   margin-right: 6px;

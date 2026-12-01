@@ -137,6 +137,67 @@
     return (hash & 0xffffffffffffffffn).toString(16).padStart(16, '0');
   }
 
+  /** WebVTT metnini satırlara ayırır: [{ start, end, text }] (saniye). */
+  function parseVtt(text) {
+    const toSec = (ts) => {
+      const p = ts.replace(',', '.').split(':').map(Number);
+      return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+    };
+    const cues = [];
+    const blocks = String(text || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\n[ \t]+(?=\n)/g, '\n')
+      .split(/\n{2,}/);
+    for (const block of blocks) {
+      const lines = block.split('\n');
+      const i = lines.findIndex((l) => l.includes('-->'));
+      if (i < 0) continue;
+      const m = lines[i].match(/((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})/);
+      if (!m) continue;
+      const body = lines.slice(i + 1).join('\n').trim();
+      const start = toSec(m[1]);
+      const end = toSec(m[2]);
+      if (body && end > start) cues.push({ start, end, text: body });
+    }
+    return cues.sort((a, b) => a.start - b.start);
+  }
+
+  // Altyazı başka kare hızı (FPS) için yapılmışsa görülen oranlar: video_zamanı = altyazı_zamanı * oran
+  const NTSC = 24000 / 1001; // 23.976
+  const FPS_RATIOS = [
+    [NTSC / 25, '23.976 → 25 fps'],
+    [24 / 25, '24 → 25 fps'],
+    [25 / NTSC, '25 → 23.976 fps'],
+    [25 / 24, '25 → 24 fps'],
+    [NTSC / 24, '23.976 → 24 fps'],
+    [24 / NTSC, '24 → 23.976 fps'],
+  ];
+
+  function ratioLabel(ratio) {
+    if (!ratio || Math.abs(ratio - 1) < 1e-6) return null;
+    const known = FPS_RATIOS.find(([r]) => Math.abs(r - ratio) < 1e-4);
+    return known ? known[1] : `×${ratio.toFixed(4)}`;
+  }
+
+  /**
+   * "Şu an duyduğum replik bu" eşlemesinden yeni zamanlamayı hesaplar.
+   * Önceki eşleme en az 5 dk uzaktaysa iki nokta arasındaki orandan FPS farkını da bulur;
+   * oran bilinen bir FPS dönüşümüne yakın değilse (ör. farklı kurgu) sadece kaydırma uygulanır.
+   */
+  function computeSync(prev, videoTime, cueStart) {
+    let ratio = (prev && prev.ratio) || 1;
+    const a = prev && prev.anchor;
+    if (a && Math.abs(videoTime - a.video) >= 300 && Math.abs(cueStart - a.cue) >= 300) {
+      const measured = (videoTime - a.video) / (cueStart - a.cue);
+      let best = null;
+      for (const k of [1, ...FPS_RATIOS.map((x) => x[0])]) {
+        if (Math.abs(measured - k) <= 0.0025 && (best === null || Math.abs(measured - k) < Math.abs(measured - best))) best = k;
+      }
+      if (best !== null) ratio = best;
+    }
+    return { offset: videoTime - cueStart * ratio, ratio, anchor: { video: videoTime, cue: cueStart } };
+  }
+
   // ---------------------------------------------------------------- HTML5 <video>
 
   class Html5Player {
@@ -232,29 +293,51 @@
       if (Math.abs(this.video.playbackRate - r) > 0.001) this.video.playbackRate = r;
     }
 
-    setSubtitles(vttText, label, visible = true) {
-      this.clearSubtitles();
-      const v = this.video;
-      this.trackUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
-      const track = document.createElement('track');
-      track.kind = 'subtitles';
-      track.label = label || 'Altyazı';
-      track.srclang = 'tr';
-      track.src = this.trackUrl;
-      track.default = visible;
-      v.appendChild(track);
-      // Bazı tarayıcılar default'u görmezden gelir; açıkça ayarla.
-      setTimeout(() => this.setSubtitlesVisible(visible), 0);
+    /**
+     * Altyazıyı yükler. Satırlar (cue) programatik eklenir; böylece zamanlama (kaydırma / FPS oranı)
+     * dosyayı yeniden yüklemeden anında değiştirilebilir.
+     * @param {{offset:number, ratio:number}} [sync] video_zamanı = altyazı_zamanı * ratio + offset
+     */
+    setSubtitles(vttText, label, visible = true, sync) {
+      this.subCues = parseVtt(vttText);
+      this.subSync = sync || { offset: 0, ratio: 1 };
+      this.subVisible = visible;
+      if (!this.subTrack) this.subTrack = this.video.addTextTrack('subtitles', 'Altyazı', 'tr');
+      this._renderSubtitleCues();
+    }
+
+    setSubtitleSync(sync) {
+      this.subSync = sync || { offset: 0, ratio: 1 };
+      this._renderSubtitleCues();
+    }
+
+    _renderSubtitleCues() {
+      const t = this.subTrack;
+      if (!t) return;
+      t.mode = 'hidden'; // "disabled" iken cues listesine erişilemez
+      for (const c of Array.from(t.cues || [])) t.removeCue(c);
+      const offset = Number(this.subSync.offset) || 0;
+      const ratio = Number(this.subSync.ratio) || 1;
+      for (const c of this.subCues || []) {
+        const end = c.end * ratio + offset;
+        if (end <= 0) continue;
+        t.addCue(new VTTCue(Math.max(0, c.start * ratio + offset), end, c.text));
+      }
+      t.mode = this.subVisible ? 'showing' : 'hidden';
     }
 
     setSubtitlesVisible(visible) {
-      for (const tt of this.video.textTracks) tt.mode = visible ? 'showing' : 'hidden';
+      this.subVisible = visible;
+      if (this.subTrack && this.subCues) this.subTrack.mode = visible ? 'showing' : 'hidden';
     }
 
     clearSubtitles() {
-      this.video.querySelectorAll('track').forEach((t) => t.remove());
-      if (this.trackUrl) URL.revokeObjectURL(this.trackUrl);
-      this.trackUrl = null;
+      this.subCues = null;
+      const t = this.subTrack;
+      if (!t) return;
+      t.mode = 'hidden';
+      for (const c of Array.from(t.cues || [])) t.removeCue(c);
+      t.mode = 'disabled';
     }
 
     enterNativeFullscreen() {
@@ -270,7 +353,6 @@
       this.video.load();
       this.video.remove();
       if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
-      if (this.trackUrl) URL.revokeObjectURL(this.trackUrl);
     }
   }
 
@@ -435,6 +517,9 @@
     toVtt,
     readSubtitleFile,
     openSubtitlesHash,
+    parseVtt,
+    computeSync,
+    ratioLabel,
     loadYouTubeApi,
   };
 })(window);

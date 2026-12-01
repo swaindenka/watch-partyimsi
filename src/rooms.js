@@ -122,6 +122,26 @@ function cleanSubtitle(payload) {
   return { vtt, label: cleanText(payload.label, LIMITS.subtitleLabel) || 'Altyazı' };
 }
 
+/**
+ * Altyazı zamanlaması: video_zamanı = altyazı_zamanı * ratio + offset.
+ * anchor: son "bu replik şu an söyleniyor" eşlemesi (FPS farkını iki noktadan bulmak için).
+ */
+function cleanSubtitleSync(p) {
+  if (!p || typeof p !== 'object') return null;
+  const offset = Number(p.offset);
+  const ratio = p.ratio == null ? 1 : Number(p.ratio);
+  if (!Number.isFinite(offset) || Math.abs(offset) > 3600) return null;
+  if (!Number.isFinite(ratio) || ratio < 0.9 || ratio > 1.1) return null;
+  let anchor = null;
+  if (p.anchor && typeof p.anchor === 'object') {
+    const video = Number(p.anchor.video);
+    const cue = Number(p.anchor.cue);
+    const ok = (n) => Number.isFinite(n) && n >= 0 && n <= LIMITS.maxSeconds;
+    if (ok(video) && ok(cue)) anchor = { video: Math.round(video * 1000) / 1000, cue: Math.round(cue * 1000) / 1000 };
+  }
+  return { offset: Math.round(offset * 1000) / 1000, ratio: Math.round(ratio * 1e7) / 1e7, anchor };
+}
+
 class Room {
   constructor(id, { subtitleLang = 'tr' } = {}) {
     this.id = id;
@@ -237,5 +257,6 @@ module.exports = {
   cleanTime,
   cleanSource,
   cleanSubtitle,
+  cleanSubtitleSync,
   allowRate,
 };
