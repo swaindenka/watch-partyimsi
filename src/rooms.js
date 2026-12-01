@@ -10,6 +10,8 @@ const LIMITS = Object.freeze({
   messages: 100, // odada saklanan son mesaj sayısı
   usersPerRoom: 50,
   maxSeconds: 7 * 24 * 3600,
+  subtitleBytes: 900 * 1024, // 2-3 saatlik bir filmin altyazısı genelde 50-200 KB
+  subtitleLabel: 100,
 });
 
 const REACTIONS = Object.freeze(['😂', '😱', '❤️', '👏', '🔥', '😢', '👀', '🍿']);
@@ -105,6 +107,19 @@ function cleanSource(src) {
   }
 }
 
+/**
+ * Paylaşılan altyazı. İstemci SRT'yi WebVTT'ye çevirip (karakter kodlamasını da çözerek) gönderir.
+ * Tarayıcının WebVTT ayrıştırıcısı HTML/betik çalıştırmaz; burada sadece biçim ve boyut kontrol edilir.
+ */
+function cleanSubtitle(payload) {
+  if (!payload || typeof payload !== 'object' || typeof payload.vtt !== 'string') return { error: 'Geçersiz altyazı.' };
+  const vtt = payload.vtt.replace(/^\uFEFF/, '').replace(/\u0000/g, '');
+  if (!/^WEBVTT/.test(vtt)) return { error: 'Altyazı WebVTT biçiminde değil.' };
+  if (Buffer.byteLength(vtt, 'utf8') > LIMITS.subtitleBytes) return { error: 'Altyazı dosyası çok büyük.' };
+  if (!/-->/.test(vtt)) return { error: 'Altyazı dosyasında hiç satır bulunamadı.' };
+  return { vtt, label: cleanText(payload.label, LIMITS.subtitleLabel) || 'Altyazı' };
+}
+
 class Room {
   constructor(id) {
     this.id = id;
@@ -113,6 +128,8 @@ class Room {
     this.hostClientId = null;
     this.controlMode = 'everyone'; // 'everyone' | 'host'
     this.source = null;
+    /** { id, sourceId, label, vtt, by } — sadece mevcut video için geçerli */
+    this.subtitle = null;
     this.playback = { playing: false, time: 0, updatedAt: Date.now() };
     this.messages = [];
     this.hostGraceTimer = null;
@@ -177,6 +194,7 @@ class Room {
     return {
       ...this.meta(),
       source: this.source,
+      subtitle: this.subtitle,
       playback: this.playback,
       serverNow: Date.now(),
     };
@@ -209,5 +227,6 @@ module.exports = {
   cleanName,
   cleanTime,
   cleanSource,
+  cleanSubtitle,
   allowRate,
 };

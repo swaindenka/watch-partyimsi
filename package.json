@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test"
+    "test": "node --test --test-timeout=20000"
   },
   "engines": {
     "node": ">=18"

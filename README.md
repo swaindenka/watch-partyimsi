@@ -16,7 +16,9 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
   - **Doğrudan video linki** (`.mp4`, `.webm`, `.m3u8` HLS yayını)
   - **Yerel dosya:** Herkes aynı filmin kendi kopyasını seçer, sadece oynatma senkronize edilir.
     Dosya hiçbir yere yüklenmez → sunucu masrafı yok, kalite kaybı yok.
-- **Altyazı:** `.srt` / `.vtt` dosyası ekle (Türkçe karakterli Windows-1254 SRT'ler de doğru açılır).
+- **Paylaşılan altyazı:** Biri `.srt` / `.vtt` yükler, odadaki **herkeste otomatik açılır** — sonradan katılanlar
+  ve sayfayı yenileyenler dahil. İsteyen sadece kendi ekranında gizleyebilir. Türkçe karakterli
+  (Windows-1254) SRT'ler de doğru açılır. Video değişince altyazı kalkar. YouTube'da oynatıcının kendi CC'si kullanılır.
 - **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.
@@ -134,7 +136,7 @@ npm test
 ## Yol haritası (fikirler)
 
 - 🎙️ Sesli / görüntülü sohbet (WebRTC) — şimdilik yanında Discord açmak en pratiği
-- 💬 Altyazıyı odadaki herkesle paylaşma
+- ⏱️ Altyazı zamanlamasını kaydırma (farklı sürüm dosyalar için)
 - 🔐 Şifreli odalar
 - 🗄️ Redis ile kalıcı odalar ve birden fazla sunucu
 - ⏳ "Herkes yüklenene kadar bekle" (biri buffer'a girince odayı otomatik durdurma)

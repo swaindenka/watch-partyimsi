@@ -229,3 +229,58 @@ test('HTTP: sayfa, davet linki ve sağlık kontrolü', async () => {
   const health = await (await fetch(`${url}/healthz`)).json();
   assert.equal(health.ok, true);
 });
+
+test('altyazı odadaki herkese gider, geç katılana da verilir, video değişince silinir', async () => {
+  const vtt = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nŞişeyi ığdır ğç\n';
+  const { s: a } = await joined('test9', 'Ali', 'client-ali-9');
+  const { s: b } = await joined('test9', 'Banu', 'client-banu-9');
+
+  // video yokken eklenemez
+  assert.ok((await call(a, 'subtitle', { label: 'film.srt', vtt })).error);
+
+  await call(a, 'source', { type: 'url', url: 'https://example.com/film.mp4' });
+  const subForB = next(b, 'subtitle');
+  const subForA = next(a, 'subtitle');
+  assert.equal((await call(a, 'subtitle', { label: 'film.srt', vtt })).ok, true);
+  const got = await subForB;
+  assert.equal(got.subtitle.vtt, vtt);
+  assert.equal(got.subtitle.label, 'film.srt');
+  assert.equal(got.by, 'Ali');
+  assert.equal((await subForA).subtitle.id, got.subtitle.id, 'yükleyen de aynı altyazıyı alır');
+
+  // sonradan katılan, odadaki altyazıyı katılırken alır
+  const { res: rc } = await joined('test9', 'Cem', 'client-cem-9');
+  assert.equal(rc.room.subtitle.id, got.subtitle.id);
+  assert.equal(rc.room.subtitle.sourceId, rc.room.source.id);
+
+  // yeni video açılınca altyazı sıfırlanır
+  await call(a, 'source', { type: 'url', url: 'https://example.com/film2.mp4' });
+  assert.equal(wp.rooms.get('test9').subtitle, null);
+  const { res: rd } = await joined('test9', 'Deniz', 'client-deniz-9');
+  assert.equal(rd.room.subtitle, null);
+});
+
+test('altyazı doğrulaması ve yetki kontrolü', async () => {
+  const vtt = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nmerhaba\n';
+  const { s: a } = await joined('test10', 'Ali', 'client-ali-10');
+  const { s: b } = await joined('test10', 'Banu', 'client-banu-10');
+
+  await call(a, 'source', { type: 'youtube', videoId: 'dQw4w9WgXcQ' });
+  assert.match((await call(a, 'subtitle', { label: 'x.srt', vtt })).error, /YouTube/);
+
+  await call(a, 'source', { type: 'file', title: 'film.mp4', size: 1000 });
+  assert.ok((await call(a, 'subtitle', { label: 'x', vtt: '1\n00:00:01,000 --> 00:00:02,000\nsrt' })).error, 'VTT değil');
+  assert.ok((await call(a, 'subtitle', { label: 'x', vtt: 'WEBVTT\n\nboş' })).error, 'satır yok');
+  assert.ok((await call(a, 'subtitle', { label: 'x', vtt: 42 })).error);
+  // 900 KB sınırının üstünde ama Socket.IO mesaj sınırının (sınır + 64 KB) altında: düzgün hata döner.
+  // (Mesaj sınırını da aşan bir gönderimde Socket.IO bağlantıyı keser; istemci 900 KB'ı zaten kendisi engelliyor.)
+  const huge = `WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n${'a'.repeat(920 * 1024)}`;
+  assert.match((await call(a, 'subtitle', { label: 'x', vtt: huge })).error, /büyük/);
+
+  // herkes kontrol edebiliyorken başkası da yükleyebilir; "sadece oda sahibi" modunda yükleyemez
+  assert.equal((await call(b, 'subtitle', { label: 'banu.srt', vtt })).ok, true);
+  await call(a, 'mode', { mode: 'host' });
+  assert.match((await call(b, 'subtitle', { label: 'banu.srt', vtt })).error, /oda sahibi/);
+  assert.equal((await call(a, 'subtitle', { label: 'ali.srt', vtt })).ok, true);
+  assert.equal(wp.rooms.get('test10').subtitle.label, 'ali.srt');
+});

@@ -213,22 +213,29 @@
       if (Math.abs(this.video.playbackRate - r) > 0.001) this.video.playbackRate = r;
     }
 
-    setSubtitles(vttText, label) {
+    setSubtitles(vttText, label, visible = true) {
+      this.clearSubtitles();
       const v = this.video;
-      v.querySelectorAll('track').forEach((t) => t.remove());
-      if (this.trackUrl) URL.revokeObjectURL(this.trackUrl);
       this.trackUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
       const track = document.createElement('track');
       track.kind = 'subtitles';
       track.label = label || 'Altyazı';
       track.srclang = 'tr';
       track.src = this.trackUrl;
-      track.default = true;
+      track.default = visible;
       v.appendChild(track);
-      // Bazı tarayıcılar default'u görmezden gelir; açıkça göster.
-      setTimeout(() => {
-        for (const tt of v.textTracks) tt.mode = 'showing';
-      }, 0);
+      // Bazı tarayıcılar default'u görmezden gelir; açıkça ayarla.
+      setTimeout(() => this.setSubtitlesVisible(visible), 0);
+    }
+
+    setSubtitlesVisible(visible) {
+      for (const tt of this.video.textTracks) tt.mode = visible ? 'showing' : 'hidden';
+    }
+
+    clearSubtitles() {
+      this.video.querySelectorAll('track').forEach((t) => t.remove());
+      if (this.trackUrl) URL.revokeObjectURL(this.trackUrl);
+      this.trackUrl = null;
     }
 
     enterNativeFullscreen() {

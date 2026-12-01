@@ -15,6 +15,7 @@ const {
   cleanName,
   cleanTime,
   cleanSource,
+  cleanSubtitle,
   allowRate,
 } = require('./rooms');
 
@@ -35,7 +36,8 @@ function createApp(options = {}) {
 
   const app = express();
   const server = http.createServer(app);
-  const io = new Server(server, { maxHttpBufferSize: 64 * 1024 });
+  // Mesaj boyutu sınırı: en büyük mesaj paylaşılan altyazı (LIMITS.subtitleBytes) + biraz pay
+  const io = new Server(server, { maxHttpBufferSize: LIMITS.subtitleBytes + 64 * 1024 });
   /** @type {Map<string, Room>} */
   const rooms = new Map();
 
@@ -185,6 +187,7 @@ function createApp(options = {}) {
       if (!source) return ack({ error: 'Geçersiz video kaynağı.' });
 
       room.source = source;
+      room.subtitle = null; // altyazı videoya özeldir
       room.setPlayback(false, 0);
       io.to(room.id).emit('source', {
         source,
@@ -224,6 +227,26 @@ function createApp(options = {}) {
         ack({ ok: true });
       });
     }
+
+    socket.on('subtitle', (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      if (!c) return ack({ error: 'Odada değilsin.' });
+      const { room, user } = c;
+      if (!room.canControl(user)) return ack({ error: 'Altyazıyı şu an sadece oda sahibi ekleyebilir.' });
+      if (!room.source) return ack({ error: 'Önce bir video seçin.' });
+      if (room.source.type === 'youtube') {
+        return ack({ error: 'YouTube videolarına altyazı eklenemez; YouTube oynatıcısının kendi altyazısını (CC) kullanın.' });
+      }
+      if (!allowRate(user)) return ack({ error: 'Biraz yavaş 🙂' });
+      const sub = cleanSubtitle(payload);
+      if (sub.error) return ack({ error: sub.error });
+
+      room.subtitle = { id: randomCode(8), sourceId: room.source.id, label: sub.label, vtt: sub.vtt, by: user.name };
+      io.to(room.id).emit('subtitle', { subtitle: room.subtitle, by: user.name, byId: user.id });
+      systemMessage(room, `💬 ${user.name} altyazı ekledi: ${sub.label}`);
+      ack({ ok: true });
+    });
 
     socket.on('chat', (payload, ack) => {
       ack = fn(ack);

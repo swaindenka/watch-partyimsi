@@ -26,7 +26,8 @@
     player: null,
     playerSourceId: null,
     localFile: null,
-    subtitle: null, // { sourceId, vtt, label }
+    subtitle: null, // odada paylaşılan altyazı: { id, sourceId, label, vtt, by }
+    subtitleHidden: false, // kişisel tercih: altyazıyı sadece kendi ekranında gizle
     blocked: false,
     lastPlayAttempt: 0,
     lastHardSeek: 0,
@@ -156,6 +157,7 @@
       playerSourceId: null,
       localFile: null,
       subtitle: null,
+      subtitleHidden: false,
     });
     $('#messages').innerHTML = '';
     showOverlay(null);
@@ -196,7 +198,7 @@
       renderReactions(res.reactions || []);
       applyMeta(res.room);
       renderMessages(res.messages || []);
-      applySource(res.room.source, res.room.playback);
+      applySource(res.room.source, res.room.playback, res.room.subtitle);
     });
   }
 
@@ -228,7 +230,13 @@
 
   socket.on('source', ({ source, playback, by, byId }) => {
     if (state.me && byId !== state.me.id) toast(`🎬 ${by} yeni video açtı`);
-    applySource(source, playback);
+    applySource(source, playback, null); // yeni videoda altyazı sıfırlanır
+  });
+
+  socket.on('subtitle', ({ subtitle, by, byId }) => {
+    setSubtitle(subtitle);
+    if (state.me && byId === state.me.id) toast('💬 Altyazı odadaki herkese gönderildi.');
+    else toast(`💬 ${by} altyazı ekledi`);
   });
 
   socket.on('playback', ({ playback, action, by, byId }) => {
@@ -298,10 +306,11 @@
     return file && source && file.name === source.title && (source.size == null || file.size === source.size);
   }
 
-  function applySource(source, playback) {
+  function applySource(source, playback, subtitle) {
     state.source = source;
     state.pb = playback;
     renderNowPlaying();
+    setSubtitle(subtitle);
 
     if (!source) {
       destroyPlayer();
@@ -316,7 +325,6 @@
 
     destroyPlayer();
     state.playerSourceId = source.id;
-    if (!state.subtitle || state.subtitle.sourceId !== source.id) state.subtitle = null;
 
     if (source.type === 'youtube') {
       createPlayer(YouTubePlayer, { videoId: source.videoId });
@@ -333,12 +341,51 @@
     }
   }
 
+  // ---- paylaşılan altyazı
+
+  function setSubtitle(sub) {
+    if (sub && (!state.source || sub.sourceId !== state.source.id)) sub = null;
+    const changed = (sub && sub.id) !== (state.subtitle && state.subtitle.id);
+    state.subtitle = sub || null;
+    if (changed) state.subtitleHidden = false; // yeni altyazı gelince herkese göster
+    applySubtitleToPlayer();
+    renderSubtitleControls();
+  }
+
+  /** Odadaki altyazıyı (varsa) yerel oynatıcıya uygular; oynatıcı sonradan hazır olursa onReady tekrar çağırır. */
+  function applySubtitleToPlayer() {
+    const p = state.player;
+    if (!p || p.kind !== 'html5' || !p.ready) return;
+    const sub = state.subtitle;
+    if (sub && sub.sourceId === state.playerSourceId) {
+      if (p.subtitleId !== sub.id) {
+        p.setSubtitles(sub.vtt, sub.label, !state.subtitleHidden);
+        p.subtitleId = sub.id;
+      } else {
+        p.setSubtitlesVisible(!state.subtitleHidden);
+      }
+    } else if (p.subtitleId) {
+      p.clearSubtitles();
+      p.subtitleId = null;
+    }
+  }
+
+  function renderSubtitleControls() {
+    const s = state.source;
+    const canUpload = canControl() && !!s && s.type !== 'youtube';
+    $('#subBtn').classList.toggle('disabled', !canUpload);
+    $('#subInput').disabled = !canUpload;
+    const toggle = $('#subToggleBtn');
+    toggle.hidden = !state.subtitle;
+    toggle.textContent = state.subtitleHidden ? '💬 Altyazıyı göster' : '🙈 Altyazıyı gizle';
+  }
+
   function createPlayer(Klass, src) {
     showOverlay(null);
     const player = new Klass($('#playerHost'), {
       onReady: () => {
         if (state.player !== player) return;
-        if (state.subtitle && player.setSubtitles) player.setSubtitles(state.subtitle.vtt, state.subtitle.label);
+        applySubtitleToPlayer();
         reconcile(true);
       },
       onPlay: () => state.player === player && onLocalPlay(),
@@ -510,17 +557,26 @@
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
-    if (!state.player || state.player.kind !== 'html5') {
-      return toast('⚠️ Altyazı sadece dosya/link ile açılan videolarda eklenebilir.');
+    if (!canControl()) return denyControl();
+    if (!state.source) return toast('⚠️ Önce bir video seçin.');
+    if (state.source.type === 'youtube') {
+      return toast('⚠️ YouTube videolarına altyazı eklenemez; oynatıcıdaki CC düğmesini kullanın.');
     }
+    let vtt;
     try {
-      const vtt = toVtt(await readSubtitleFile(file));
-      state.subtitle = { sourceId: state.playerSourceId, vtt, label: file.name };
-      state.player.setSubtitles(vtt, file.name);
-      toast('💬 Altyazı eklendi (sadece senin ekranında).');
+      vtt = toVtt(await readSubtitleFile(file));
     } catch {
-      toast('⚠️ Altyazı dosyası okunamadı.');
+      return toast('⚠️ Altyazı dosyası okunamadı.');
     }
+    if (new Blob([vtt]).size > 900 * 1024) return toast('⚠️ Altyazı dosyası çok büyük (en fazla 900 KB).');
+    // Odadaki herkese gider; sunucudan geri gelince (socket 'subtitle') bizde de uygulanır.
+    emit('subtitle', { label: file.name, vtt });
+  });
+
+  $('#subToggleBtn').addEventListener('click', () => {
+    state.subtitleHidden = !state.subtitleHidden;
+    applySubtitleToPlayer();
+    renderSubtitleControls();
   });
 
   // ------------------------------------------------------------------ oda kontrolleri
@@ -559,6 +615,7 @@
     for (const el of $('#sourceForm').elements) el.disabled = !allowed;
     $('#fileInput').disabled = !allowed;
     $('#fileBtn').classList.toggle('disabled', !allowed);
+    renderSubtitleControls();
   }
 
   function renderUsers() {
