@@ -28,6 +28,18 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.
+- **İzleyen durumu:** Listede herkesin durumu görünür: ✓ hazır, ⏳ yükleniyor, 🐢 takılıyor / geride,
+  📁 dosyasını seçmedi, 🔇 ses çalmıyor… Oynat'a basmadan önce kimin hazır olduğunu görürsün.
+- **Yavaş olanı bekle:** Birinin videosu takılırsa oda otomatik durur, o yüklenince herkes kaldığı yerden devam eder
+  (en fazla 20 sn beklenir, sonra onsuz devam edilir). ⚙️ Ayarlar'dan kapatılabilir.
+- **Sunucu yeniden başlarsa film kaldığı yerden sürer:** Render uyuyup uyanırsa ya da yeni sürüm yüklenirse,
+  izleyenlerin tarayıcısı odayı (video, konum, altyazı ve zamanlaması) otomatik geri kurar; oynatıcı yeniden yüklenmez.
+- **"Ses çalınamıyor" uyarısı:** Video sessiz oynuyorsa (MKV'lerdeki AC3/DTS ses tarayıcıda çalmaz) nedenini ve
+  çözümünü söyler.
+- **Kaldığın yerden devam:** Bir filmi/bölümü yeniden açınca "Kaldığın yer: 34:12 — devam et" önerilir.
+- **Kişisel ayarlar (⚙️):** Altyazı boyutu, ses seviyesi hatırlanır, klavye kısayolları
+  (<kbd>Boşluk</kbd>/<kbd>K</kbd> oynat-durdur, <kbd>←</kbd><kbd>→</kbd> 10 sn, <kbd>F</kbd> tam ekran,
+  <kbd>M</kbd> ses, <kbd>C</kbd> altyazı).
 
 ## Hızlı başlangıç
 
@@ -137,7 +149,8 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
   ```
 
 > Odalar sunucu belleğinde tutulur; uygulamayı **tek kopya (instance)** olarak çalıştır.
-> Sunucu yeniden başlarsa açık odalar sıfırlanır (herkes aynı linkle tekrar girebilir).
+> Sunucu yeniden başlarsa (Render'ın uyuması, yeni sürüm) odadakilerin tarayıcısı odayı otomatik geri kurar;
+> sadece sohbet geçmişi kaybolur.
 
 ## Hangi videoyu nasıl izleriz?
 
@@ -207,7 +220,7 @@ npm test
 ## Yol haritası (fikirler)
 
 - 🎙️ Sesli / görüntülü sohbet (WebRTC) — şimdilik yanında Discord açmak en pratiği
-- ⏱️ Altyazı zamanlamasını kaydırma (farklı sürüm dosyalar için)
+- 📺 Oynatma listesi: bölüm bitince sıradakine otomatik geçme
+- 💬 Tam ekrandayken sohbete yazabilme
 - 🔐 Şifreli odalar
 - 🗄️ Redis ile kalıcı odalar ve birden fazla sunucu
-- ⏳ "Herkes yüklenene kadar bekle" (biri buffer'a girince odayı otomatik durdurma)

@@ -14,6 +14,9 @@ const LIMITS = Object.freeze({
   subtitleLabel: 100,
 });
 
+/** İstemcinin bildirdiği oynatıcı durumu (izleyenler listesinde gösterilir). */
+const STATUSES = new Set(['idle', 'loading', 'buffering', 'ready', 'needs-file', 'blocked', 'error']);
+
 const REACTIONS = Object.freeze(['😂', '😱', '❤️', '👏', '🔥', '😢', '👀', '🍿']);
 
 const ROOM_ID_RE = /^[a-z0-9]{4,32}$/;
@@ -157,6 +160,10 @@ class Room {
     this.messages = [];
     this.hostGraceTimer = null;
     this.cleanupTimer = null;
+    this.createdAt = Date.now();
+    this.hadSource = false; // sunucu yeniden başladıktan sonra "geri yükleme" sadece hiç video açılmamış odaya yapılır
+    this.waitForAll = true; // biri yüklenirken (buffering) odayı otomatik durdur
+    this.autoPause = null; // { since, timer } — bekleme yüzünden durdurulduysa
   }
 
   /** Sunucu saatine göre videonun şu an olması gereken konumu (saniye). */
@@ -199,7 +206,14 @@ class Room {
     for (const u of this.users.values()) {
       if (seen.has(u.id)) continue;
       seen.add(u.id);
-      list.push({ id: u.id, name: u.name, isHost: this.isHost(u) });
+      list.push({
+        id: u.id,
+        name: u.name,
+        isHost: this.isHost(u),
+        status: u.status || 'idle',
+        drift: u.drift ?? null,
+        noAudio: Boolean(u.noAudio),
+      });
     }
     return list;
   }
@@ -209,6 +223,8 @@ class Room {
       id: this.id,
       controlMode: this.controlMode,
       subtitleLang: this.subtitleLang,
+      waitForAll: this.waitForAll,
+      autoPaused: Boolean(this.autoPause),
       hostId: this.host ? this.host.id : null,
       users: this.publicUsers(),
     };
@@ -246,6 +262,7 @@ function allowRate(user, bucket, max, windowMs) {
 }
 
 module.exports = {
+  STATUSES,
   LIMITS,
   REACTIONS,
   Room,

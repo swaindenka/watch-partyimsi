@@ -47,6 +47,7 @@
             <input type="checkbox" id="hostOnlyToggle" /> <span>Sadece ben kontrol edeyim</span>
           </label>
           <span id="modeBadge" class="badge" hidden>🔒 Kontrol oda sahibinde</span>
+          <button id="settingsBtn" class="ghost" title="Ayarlar ve klavye kısayolları">⚙️</button>
           <button id="leaveBtn" class="ghost">Ayrıl</button>
         </div>
       </header>
@@ -99,6 +100,13 @@
               </div>
             </div>
 
+            <div id="audioWarn" class="banner" role="alert" hidden>
+              <span>
+                🔇 <b>Bu videonun sesi tarayıcında çalınamıyor</b> (MKV'lerde sık görülen AC3/DTS ses olabilir).
+                Çözüm: dosyanın sesini AAC'ye çevirmek — komut README'de. Ya da sesi çalabilen bir kopya/link deneyin.
+              </span>
+              <button type="button" class="ghost tiny" id="audioWarnClose" aria-label="Kapat">✕</button>
+            </div>
             <div id="floaters" class="floaters" aria-hidden="true"></div>
             <div id="toasts" class="toasts" aria-live="polite"></div>
             <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)">⛶</button>
@@ -178,6 +186,41 @@
       <p id="subsFooter" class="muted small">
         Seçtiğin altyazı odadaki herkese yüklenir. ✓ işaretliler senin dosyanla birebir aynı sürüm için yapılmıştır.
       </p>
+    </dialog>
+
+    <!-- ============================== AYARLAR ============================== -->
+    <dialog id="settingsDialog" class="subs-dialog">
+      <div class="dialog-head">
+        <h2>⚙️ Ayarlar</h2>
+        <button type="button" class="ghost tiny" id="settingsCloseBtn" aria-label="Kapat">✕</button>
+      </div>
+
+      <div id="waitWrap" class="setting" hidden>
+        <label class="toggle">
+          <input type="checkbox" id="waitToggle" />
+          <span><b>Yavaş olanı bekle</b> <span class="muted">(oda ayarı)</span></span>
+        </label>
+        <p class="muted small">Birinin videosu takılırsa oda otomatik durur, o yüklenince devam eder (en fazla 20 sn beklenir).</p>
+      </div>
+
+      <div class="setting">
+        <label class="row-label" for="subSize"><b>Altyazı boyutu</b> <span class="muted">(sadece sende)</span></label>
+        <select id="subSize">
+          <option value="s">Küçük</option>
+          <option value="m">Normal</option>
+          <option value="l">Büyük</option>
+          <option value="xl">Çok büyük</option>
+        </select>
+      </div>
+
+      <div class="setting">
+        <b>Klavye kısayolları</b>
+        <ul class="shortcuts muted small">
+          <li><kbd>Boşluk</kbd> / <kbd>K</kbd> oynat / durdur</li>
+          <li><kbd>←</kbd> <kbd>→</kbd> 10 sn geri / ileri</li>
+          <li><kbd>F</kbd> tam ekran · <kbd>M</kbd> sesi kapat/aç · <kbd>C</kbd> altyazıyı gizle/göster</li>
+        </ul>
+      </div>
     </dialog>
 
     <!-- ============================== ALTYAZI ZAMANLAMASI ============================== -->

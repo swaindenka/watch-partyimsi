@@ -37,6 +37,12 @@
     lastHardSeek: 0,
     replaced: false,
     joining: false,
+    playerError: null, // oynatıcı hata verdiyse mesajı
+    lastDrift: null, // son ölçülen senkron farkı (sn)
+    waitForAll: true, // oda ayarı: yavaş olanı bekle
+    statusSent: null, // sunucuya en son bildirilen durum
+    bufferingSince: 0,
+    audioWarned: false,
   };
 
   const clientId = getClientId();
@@ -162,6 +168,7 @@
       localFile: null,
       subtitle: null,
       subtitleHidden: false,
+      statusSent: null,
     });
     $('#messages').innerHTML = '';
     showOverlay(null);
@@ -197,16 +204,41 @@
         return;
       }
       state.me = res.you;
+      state.statusSent = null; // yeni bağlantıda durumu yeniden bildir
       // Kabaca saat farkı (syncClock daha hassasını hesaplar)
       if (!Number.isFinite(state.clockRtt)) state.clockOffset = res.room.serverNow - Date.now();
       renderReactions(res.reactions || []);
       state.features = res.features || {};
       state.languages = res.languages || {};
       renderLanguageOptions();
-      applyMeta(res.room);
       renderMessages(res.messages || []);
-      applySource(res.room.source, res.room.playback, res.room.subtitle);
+
+      // Sunucu yeniden başlamış (oda boş ve yeni) ama bizde izlenen bir şey var: odayı geri kur
+      if (res.created && !res.room.source && state.source) {
+        socket.emit('restore', buildRestorePayload(), (r) => finishJoin((r && r.room) || res.room));
+        return;
+      }
+      finishJoin(res.room);
     });
+  }
+
+  function finishJoin(room) {
+    applyMeta(room);
+    applySource(room.source, room.playback, room.subtitle);
+  }
+
+  function buildRestorePayload() {
+    const p = state.player;
+    const pb = state.pb || { playing: false };
+    // Bağlantı yokken de herkes eski saate göre senkron oynamaya devam etti; kaldığımız yeri koru
+    const time = p && p.ready ? p.getTime() : expectedTime();
+    const sub = state.subtitle;
+    return {
+      source: state.source,
+      playback: { playing: Boolean(pb.playing), time },
+      subtitleLang: state.subtitleLang,
+      subtitle: sub ? { id: sub.id, label: sub.label, vtt: sub.vtt, by: sub.by, auto: sub.auto, sync: sub.sync } : null,
+    };
   }
 
   /** NTP benzeri: birkaç ölçüm yapıp en düşük gecikmeli olanı kullan. */
@@ -255,9 +287,18 @@
     if (state.me && byId !== state.me.id) toast(`⏱ ${by} altyazı zamanlamasını ayarladı (${describeSync(sync)})`);
   });
 
-  socket.on('playback', ({ playback, action, by, byId }) => {
+  socket.on('restored', (room) => {
+    toast('♻️ Sunucu yeniden başlamıştı, oda kaldığı yerden geri yüklendi.', 5000);
+    applySource(room.source, room.playback, room.subtitle);
+  });
+
+  socket.on('playback', ({ playback, action, by, byId, gaveUp }) => {
     state.pb = playback;
     reconcile(true);
+    if (action === 'autopause') return toast(`⏳ ${by} yükleniyor, bekleniyor…`, 5000);
+    if (action === 'autoresume') {
+      return toast(gaveUp ? `▶ ${gaveUp} çok uzun sürdü, beklemeden devam` : '▶ Herkes hazır, devam ediyoruz', 4000);
+    }
     if (action && state.me && byId !== state.me.id) {
       const text =
         action === 'play'
@@ -294,6 +335,7 @@
     state.hostId = meta.hostId;
     state.controlMode = meta.controlMode;
     if (meta.subtitleLang) state.subtitleLang = meta.subtitleLang;
+    if (typeof meta.waitForAll === 'boolean') state.waitForAll = meta.waitForAll;
     state.users = meta.users;
     renderUsers();
     renderControls();
@@ -308,6 +350,7 @@
   }
 
   function showError(text) {
+    state.playerError = text;
     $('#errorText').textContent = text;
     showOverlay('#errorOverlay');
   }
@@ -316,6 +359,9 @@
     if (state.player) state.player.destroy();
     state.player = null;
     state.blocked = false;
+    state.playerError = null;
+    state.audioWarned = false;
+    $('#audioWarn').hidden = true;
     $('#playerHost').innerHTML = '';
   }
 
@@ -413,11 +459,15 @@
 
   function createPlayer(Klass, src) {
     showOverlay(null);
+    state.playerError = null;
+    state.audioWarned = false;
+    $('#audioWarn').hidden = true;
     const player = new Klass($('#playerHost'), {
       onReady: () => {
         if (state.player !== player) return;
         applySubtitleToPlayer();
         reconcile(true);
+        offerResume();
       },
       onPlay: () => state.player === player && onLocalPlay(),
       onPause: () => state.player === player && onLocalPause(),
@@ -652,6 +702,8 @@
     for (const el of $('#sourceForm').elements) el.disabled = !allowed;
     $('#fileInput').disabled = !allowed;
     $('#fileBtn').classList.toggle('disabled', !allowed);
+    $('#waitWrap').hidden = !isHost();
+    $('#waitToggle').checked = state.waitForAll;
     renderSubtitleControls();
   }
 
@@ -665,10 +717,17 @@
       avatar.className = 'avatar';
       avatar.textContent = (u.name[0] || '?').toUpperCase();
       avatar.style.background = colorFor(u.id);
+      const info = document.createElement('span');
+      info.className = 'uinfo';
       const name = document.createElement('span');
       name.className = 'uname';
       name.textContent = u.name + (state.me && u.id === state.me.id ? ' (sen)' : '');
-      li.append(avatar, name);
+      const st = describeStatus(u);
+      const status = document.createElement('span');
+      status.className = `ustatus ${st.cls}`;
+      status.textContent = st.text;
+      info.append(name, status);
+      li.append(avatar, info);
       if (u.isHost) {
         const crown = document.createElement('span');
         crown.title = 'Oda sahibi';
@@ -686,6 +745,33 @@
     }
   }
 
+  /** İzleyenler listesinde ismin altında görünen kısa durum. */
+  function describeStatus(u) {
+    if (!state.source) return { text: '', cls: '' };
+    const extra = u.noAudio ? ' · 🔇 ses çalmıyor' : '';
+    switch (u.status) {
+      case 'needs-file':
+        return { text: '📁 dosyasını seçmedi', cls: 'warn' };
+      case 'loading':
+        return { text: '⏳ yükleniyor…', cls: 'warn' };
+      case 'buffering':
+        return { text: `🐢 takılıyor (yükleniyor)${extra}`, cls: 'warn' };
+      case 'blocked':
+        return { text: '▶ ekrana tıklaması gerekiyor', cls: 'warn' };
+      case 'error':
+        return { text: '⚠️ videoyu oynatamıyor', cls: 'bad' };
+      case 'ready': {
+        const d = u.drift;
+        if (state.pb && state.pb.playing && d != null && Math.abs(d) >= 0.5) {
+          return { text: `${d < 0 ? '🐢' : '🐇'} ${Math.abs(d).toFixed(1)} sn ${d < 0 ? 'geride' : 'ileride'}${extra}`, cls: 'warn' };
+        }
+        return { text: `✓ hazır${extra}`, cls: u.noAudio ? 'warn' : 'good' };
+      }
+      default:
+        return { text: '', cls: '' };
+    }
+  }
+
   function colorFor(id) {
     let h = 0;
     for (const ch of id || '') h = (h * 31 + ch.charCodeAt(0)) % 360;
@@ -699,6 +785,7 @@
   }
 
   function renderSync(drift) {
+    state.lastDrift = drift;
     const ms = Math.round(Math.abs(drift) * 1000);
     const el = $('#syncInfo');
     el.textContent = `⏱ fark: ${ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} sn`}`;
@@ -760,6 +847,28 @@
     el.append(e, n);
     $('#floaters').append(el);
     setTimeout(() => el.remove(), 3000);
+  }
+
+  /** Üzerinde düğme olan bildirim (ör. "kaldığın yerden devam"). */
+  function actionToast(text, buttonText, onClick, ms = 15000) {
+    const box = $('#room').hidden ? null : $('#toasts');
+    if (!box) return;
+    const el = document.createElement('div');
+    el.className = 'toast action';
+    const span = document.createElement('span');
+    span.textContent = text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'primary tiny';
+    btn.textContent = buttonText;
+    btn.addEventListener('click', () => {
+      el.remove();
+      onClick();
+    });
+    el.append(span, btn);
+    box.append(el);
+    setTimeout(() => el.classList.add('out'), ms);
+    setTimeout(() => el.remove(), ms + 400);
   }
 
   function toast(text, ms = 3500) {
@@ -1003,6 +1112,195 @@
     if (!text) return;
     emit('chat', { text });
     input.value = '';
+  });
+
+  // ------------------------------------------------------------------ izleyen durumu bildirimi
+
+  /** Bu tarayıcıdaki oynatıcının durumu (diğerleri listede görür, "yavaş olanı bekle" buna göre çalışır). */
+  function localStatus() {
+    if (!state.source) return 'idle';
+    if (state.playerError) return 'error';
+    const p = state.player;
+    if (!p) return state.source.type === 'file' ? 'needs-file' : 'loading';
+    if (!p.ready) return 'loading';
+    if (state.blocked) return 'blocked';
+    if (p.isBuffering()) return 'buffering';
+    return 'ready';
+  }
+
+  function reportStatus() {
+    if (!socket.connected || !state.me || state.replaced) return;
+    const now = Date.now();
+    let status = localStatus();
+    // Kısa takılmaları (sarma sonrası vb.) bildirme: 1.5 sn sürerse "takılıyor" say
+    if (status === 'buffering') {
+      if (!state.bufferingSince) state.bufferingSince = now;
+      if (now - state.bufferingSince < 1500) {
+        status = state.statusSent && state.statusSent.status !== 'buffering' ? state.statusSent.status : 'ready';
+      }
+    } else {
+      state.bufferingSince = 0;
+    }
+    const playing = Boolean(state.pb && state.pb.playing);
+    const drift = status === 'ready' && playing && state.lastDrift != null ? Math.round(state.lastDrift * 10) / 10 : null;
+    const noAudio = state.audioWarned;
+    const last = state.statusSent;
+    const driftChanged =
+      last && drift !== last.drift && (drift === null || last.drift === null || Math.abs(drift - last.drift) >= 0.3);
+    const due =
+      !last ||
+      last.status !== status ||
+      last.noAudio !== noAudio ||
+      (driftChanged && now - last.at > 2500) ||
+      now - last.at > 15000;
+    if (!due) return;
+    state.statusSent = { status, drift, noAudio, at: now };
+    socket.emit('status', { status, drift, noAudio });
+  }
+
+  /** Video birkaç saniye oynadıktan sonra sesin gerçekten çözülüp çözülmediğine bakar. */
+  function checkAudio() {
+    const p = state.player;
+    if (!p || p.kind !== 'html5' || p.audioChecked || !p.ready || p.isPaused() || p.isBuffering()) return;
+    p.playedFor = (p.playedFor || 0) + 0.5;
+    if (p.playedFor < 3) return;
+    p.audioChecked = true;
+    if (p.audioMissing() === true) {
+      state.audioWarned = true;
+      $('#audioWarn').hidden = false;
+    }
+  }
+  $('#audioWarnClose').addEventListener('click', () => ($('#audioWarn').hidden = true));
+
+  // ------------------------------------------------------------------ kaldığın yerden devam
+
+  function positionKey(src) {
+    if (!src) return null;
+    const id = src.type === 'youtube' ? src.videoId : src.type === 'url' ? src.url : `${src.title}|${src.size ?? ''}`;
+    return `wp:pos:${src.type}:${id}`.slice(0, 400);
+  }
+
+  function savePosition() {
+    const p = state.player;
+    if (!p || !p.ready || !state.pb || !state.pb.playing) return;
+    const dur = p.getDuration();
+    const t = p.getTime();
+    const key = positionKey(state.source);
+    if (!dur || !key) return;
+    try {
+      if (t >= 30 && t <= dur - 30) {
+        if (localStorage.getItem(key) === null) prunePositions();
+        localStorage.setItem(key, JSON.stringify({ t: Math.floor(t), at: Date.now() }));
+      } else if (t > dur - 30) {
+        localStorage.removeItem(key); // sonuna kadar izlendi
+      }
+    } catch {
+      /* depolama dolu / kapalı */
+    }
+  }
+
+  function prunePositions() {
+    const items = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith('wp:pos:')) continue;
+      try {
+        items.push([k, JSON.parse(localStorage.getItem(k)).at || 0]);
+      } catch {
+        items.push([k, 0]);
+      }
+    }
+    items.sort((a, b) => a[1] - b[1]);
+    for (const [k] of items.slice(0, Math.max(0, items.length - 99))) localStorage.removeItem(k);
+  }
+
+  function offerResume() {
+    const src = state.source;
+    if (!src || !canControl() || !state.pb || state.pb.playing || state.pb.time > 5) return;
+    if (state.resumeOfferedFor === src.id) return;
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(positionKey(src)) || 'null');
+    } catch {
+      /* bozuk kayıt */
+    }
+    if (!saved || !(saved.t >= 30)) return;
+    state.resumeOfferedFor = src.id;
+    actionToast(`⏯ Bunu daha önce izlemiştin. Kaldığın yer: ${fmtTime(saved.t)}`, 'Kaldığım yerden devam', () => {
+      const p = state.player;
+      if (!p || !p.ready || state.source !== src) return;
+      if (!canControl()) return denyControl();
+      p.userSeek(saved.t); // herkese yayılır
+    });
+  }
+
+  setInterval(() => {
+    reportStatus();
+    checkAudio();
+  }, 500);
+  setInterval(savePosition, 5000);
+
+  // ------------------------------------------------------------------ ayarlar ve klavye kısayolları
+
+  function applySubSize() {
+    const size = localStorage.getItem('wp:subSize') || 'm';
+    const wrap = $('#playerWrap');
+    wrap.classList.remove('sub-s', 'sub-l', 'sub-xl');
+    if (size !== 'm') wrap.classList.add(`sub-${size}`);
+    $('#subSize').value = size;
+  }
+  applySubSize();
+  $('#subSize').addEventListener('change', (e) => {
+    localStorage.setItem('wp:subSize', e.target.value);
+    applySubSize();
+  });
+
+  $('#settingsBtn').addEventListener('click', () => {
+    renderControls();
+    $('#settingsDialog').showModal();
+  });
+  $('#settingsCloseBtn').addEventListener('click', () => $('#settingsDialog').close());
+  $('#settingsDialog').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.close();
+  });
+  $('#waitToggle').addEventListener('change', (e) => emit('waitmode', { on: e.target.checked }));
+
+  document.addEventListener('keydown', (e) => {
+    if ($('#room').hidden || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (document.querySelector('dialog[open]')) return;
+    const key = e.key.toLowerCase();
+    const onVideo = t && t.tagName === 'VIDEO'; // odaklı <video> kendi kısayollarını zaten işler
+    if (t && t.tagName === 'BUTTON' && (key === ' ' || key === 'enter')) t.blur();
+    if (key === 'f') {
+      e.preventDefault();
+      $('#fullscreenBtn').click();
+      return;
+    }
+    const p = state.player;
+    if (!p || !p.ready) return;
+    if (key === ' ' || key === 'k') {
+      if (onVideo && key === ' ') return;
+      e.preventDefault();
+      if (!canControl()) return denyControl();
+      if (p.isPaused()) {
+        state.blocked = false;
+        const r = p.play();
+        if (r && r.catch) r.catch(() => {});
+      } else {
+        p.pause();
+      }
+    } else if (key === 'arrowleft' || key === 'arrowright') {
+      if (onVideo) return;
+      e.preventDefault();
+      if (!canControl()) return denyControl();
+      p.userSeek(p.getTime() + (key === 'arrowright' ? 10 : -10));
+    } else if (key === 'm') {
+      toast(p.toggleMute() ? '🔇 Ses kapalı' : '🔊 Ses açık', 1500);
+    } else if (key === 'c' && state.subtitle) {
+      $('#subToggleBtn').click();
+    }
   });
 
   // ------------------------------------------------------------------ başlat

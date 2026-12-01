@@ -218,6 +218,10 @@
       v.disablePictureInPicture = false;
       container.appendChild(v);
       this.video = v;
+      // Kişisel ses seviyesi (her yeni videoda sıfırlanmasın)
+      const vol = Number(localStorage.getItem('wp:volume'));
+      if (Number.isFinite(vol) && vol >= 0 && vol <= 1 && localStorage.getItem('wp:volume') !== null) v.volume = vol;
+      v.muted = localStorage.getItem('wp:muted') === '1';
 
       this._listeners = [];
       const on = (ev, fn) => {
@@ -242,6 +246,30 @@
       on('playing', () => (this.buffering = false));
       on('canplay', () => (this.buffering = false));
       on('error', () => this.cb.onError && this.cb.onError(mediaErrorText(v.error)));
+      on('volumechange', () => {
+        localStorage.setItem('wp:volume', String(v.volume));
+        localStorage.setItem('wp:muted', v.muted ? '1' : '0');
+      });
+    }
+
+    /**
+     * Tarayıcı videonun sesini çözebiliyor mu? (MKV'lerdeki AC3/DTS ses Chrome/Firefox'ta çalmaz, video sessiz oynar.)
+     * true: ses yok/çözülemiyor, false: ses var, null: bu tarayıcıda anlaşılamıyor.
+     */
+    audioMissing() {
+      const v = this.video;
+      if (typeof v.mozHasAudio === 'boolean') return !v.mozHasAudio;
+      if (typeof v.webkitAudioDecodedByteCount === 'number') return v.webkitAudioDecodedByteCount === 0;
+      return null;
+    }
+
+    /** Kullanıcının kendi sarması gibi davranır (herkese yayılır). */
+    userSeek(t) {
+      this.video.currentTime = Math.max(0, t);
+    }
+    toggleMute() {
+      this.video.muted = !this.video.muted;
+      return this.video.muted;
     }
 
     async load(src) {
@@ -441,6 +469,17 @@
     play() {
       this.wantPlaying = true;
       this.player.playVideo();
+    }
+    userSeek(t) {
+      this.player.seekTo(Math.max(0, t), true); // seek izleyicisi yakalar ve herkese yayar
+    }
+    toggleMute() {
+      if (this.player.isMuted()) this.player.unMute();
+      else this.player.mute();
+      return !this.player.isMuted();
+    }
+    audioMissing() {
+      return null;
     }
     pause() {
       this.wantPlaying = false;

@@ -5,6 +5,7 @@ const http = require('node:http');
 const express = require('express');
 const { Server } = require('socket.io');
 const {
+  STATUSES,
   LIMITS,
   REACTIONS,
   Room,
@@ -35,6 +36,7 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 function createApp(options = {}) {
   const opts = {
     hostGraceMs: 15_000,
+    maxWaitMs: 20_000, // "yavaş olanı bekle": en fazla bu kadar beklenir, sonra onsuz devam edilir
     emptyRoomTtlMs: 30 * 60_000,
     ...options,
   };
@@ -83,7 +85,66 @@ function createApp(options = {}) {
   const fn = (ack) => (typeof ack === 'function' ? ack : noop);
 
   function broadcastMeta(room) {
+    clearTimeout(room.metaTimer);
+    room.metaTimer = null;
     io.to(room.id).emit('room', room.meta());
+  }
+
+  /** Sık değişen bilgiler (izleyen durumu) için: kısa süre içindeki değişiklikleri tek yayında birleştir. */
+  function scheduleMeta(room) {
+    if (room.metaTimer) return;
+    room.metaTimer = setTimeout(() => broadcastMeta(room), 250);
+    room.metaTimer.unref?.();
+  }
+
+  function emitPlayback(room, action, extra = {}) {
+    io.to(room.id).emit('playback', { playback: room.playback, serverNow: Date.now(), action, ...extra });
+  }
+
+  // ------------------------------------------------------------ yavaş olanı bekle
+
+  function waitingUsers(room) {
+    const now = Date.now();
+    return [...room.users.values()].filter(
+      (u) => (u.status === 'buffering' || (room.autoPause && u.status === 'loading')) && !(u.waitIgnoredUntil > now)
+    );
+  }
+  const namesOf = (users) => [...new Set(users.map((u) => u.name))].join(', ');
+
+  function clearAutoPause(room) {
+    if (!room.autoPause) return;
+    clearTimeout(room.autoPause.timer);
+    room.autoPause = null;
+    scheduleMeta(room);
+  }
+
+  function resumeAfterWait(room, extra = {}) {
+    clearAutoPause(room);
+    room.setPlayback(true, room.playback.time);
+    emitPlayback(room, 'autoresume', extra);
+  }
+
+  /** Biri yükleniyorsa odayı durdurur, herkes hazır olunca devam ettirir. */
+  function evaluateWait(room) {
+    if (!room.source) return clearAutoPause(room);
+    const waiting = room.waitForAll ? waitingUsers(room) : [];
+    if (!room.autoPause) {
+      if (!room.playback.playing || !waiting.length) return;
+      room.setPlayback(false, room.currentTime());
+      room.autoPause = { since: Date.now() };
+      room.autoPause.timer = setTimeout(() => {
+        // Çok uzun sürdü: bekleneni bir süre yok sayıp devam et
+        if (!room.autoPause) return;
+        const slow = waitingUsers(room);
+        for (const u of slow) u.waitIgnoredUntil = Date.now() + 60_000;
+        resumeAfterWait(room, { gaveUp: namesOf(slow) });
+      }, opts.maxWaitMs);
+      room.autoPause.timer.unref?.();
+      emitPlayback(room, 'autopause', { by: namesOf(waiting) });
+      scheduleMeta(room);
+      return;
+    }
+    if (!waiting.length) resumeAfterWait(room);
   }
 
   function systemMessage(room, text) {
@@ -201,9 +262,11 @@ function createApp(options = {}) {
       room.users.delete(socket.id);
       socket.leave(room.id);
       systemMessage(room, `${user.name} ayrıldı.`);
+      evaluateWait(room);
 
       if (room.users.size === 0) {
         // Kimse kalmadıysa videoyu durdur; oda bir süre daha yaşasın (geri dönenler için).
+        clearAutoPause(room);
         room.setPlayback(false, room.currentTime());
         clearTimeout(room.hostGraceTimer);
         room.hostGraceTimer = null;
@@ -229,6 +292,7 @@ function createApp(options = {}) {
       if (socket.data.roomId) leave();
 
       let room = rooms.get(roomId);
+      const created = !room;
       if (!room) {
         room = new Room(roomId, { subtitleLang: defaultLang });
         rooms.set(roomId, room);
@@ -267,6 +331,7 @@ function createApp(options = {}) {
       socket.join(roomId);
       ack({
         ok: true,
+        created, // true ise oda bu katılımla oluştu (ör. sunucu yeniden başladı) -> istemci geri yükleyebilir
         you: { id: user.id, name: user.name },
         room: room.snapshot(),
         messages: room.messages,
@@ -292,7 +357,9 @@ function createApp(options = {}) {
       const source = cleanSource(payload);
       if (!source) return ack({ error: 'Geçersiz video kaynağı.' });
 
+      clearAutoPause(room);
       room.source = source;
+      room.hadSource = true;
       room.subtitle = null; // altyazı videoya özeldir
       room.setPlayback(false, 0);
       io.to(room.id).emit('source', {
@@ -322,6 +389,11 @@ function createApp(options = {}) {
         const time = cleanTime(payload && payload.time);
         if (time === null) return ack({ error: 'Geçersiz zaman.' });
 
+        if (room.autoPause && action !== 'seek') {
+          // Biri elle oynat/durdur dedi: beklemeyi bırak. "Oynat" dendiyse yavaş olanlar bir süre beklenmez.
+          if (action === 'play') for (const u of waitingUsers(room)) u.waitIgnoredUntil = Date.now() + 60_000;
+          clearAutoPause(room);
+        }
         const playing = action === 'play' ? true : action === 'pause' ? false : room.playback.playing;
         room.setPlayback(playing, time);
         io.to(room.id).emit('playback', {
@@ -456,6 +528,77 @@ function createApp(options = {}) {
       ack({ ok: true });
     });
 
+    // İstemcinin oynatıcı durumu: hazır / yükleniyor / takılıyor / dosya seçmedi / ...
+    socket.on('status', (payload) => {
+      const c = ctx();
+      if (!c || !payload || !STATUSES.has(payload.status)) return;
+      const { room, user } = c;
+      if (!allowRate(user, 'status', 30, 10_000)) return;
+      const drift = Number.isFinite(payload.drift) ? Math.max(-3600, Math.min(3600, Math.round(payload.drift * 10) / 10)) : null;
+      const noAudio = payload.noAudio === true;
+      const changed = user.status !== payload.status || user.drift !== drift || user.noAudio !== noAudio;
+      user.status = payload.status;
+      user.drift = drift;
+      user.noAudio = noAudio;
+      if (changed) scheduleMeta(room);
+      evaluateWait(room);
+    });
+
+    socket.on('waitmode', (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      if (!c) return ack({ error: 'Odada değilsin.' });
+      const { room, user } = c;
+      if (!room.isHost(user)) return ack({ error: 'Bunu sadece oda sahibi değiştirebilir.' });
+      const on = Boolean(payload && payload.on);
+      if (room.waitForAll !== on) {
+        room.waitForAll = on;
+        if (!on && room.autoPause) resumeAfterWait(room);
+        broadcastMeta(room);
+        systemMessage(room, on ? '⏳ Biri yüklenirken oda otomatik bekleyecek.' : '⏩ Yüklenen beklenmeyecek.');
+      }
+      ack({ ok: true });
+    });
+
+    // Sunucu yeniden başladıysa (Render uyandı / yeni sürüm) odayı istemcideki son durumla geri kur
+    socket.on('restore', (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      if (!c) return ack({ error: 'Odada değilsin.' });
+      const { room, user } = c;
+      if (room.hadSource || Date.now() - room.createdAt > 120_000 || !payload || !payload.source) {
+        return ack({ error: 'Oda geri yüklenemez.', room: room.snapshot() });
+      }
+      const source = cleanSource(payload.source);
+      if (!source) return ack({ error: 'Geçersiz video kaynağı.', room: room.snapshot() });
+      const keepId = (v) => (typeof v === 'string' && /^[a-z0-9]{8}$/.test(v) ? v : null);
+      source.id = keepId(payload.source.id) || source.id; // aynı kimlik: oynatıcılar yeniden yüklenmez
+      const pb = payload.playback || {};
+      room.source = source;
+      room.hadSource = true;
+      room.setPlayback(pb.playing === true, cleanTime(pb.time) ?? 0);
+      room.subtitleLang = normalizeLang(payload.subtitleLang, room.subtitleLang);
+      const s = payload.subtitle;
+      if (s && source.type !== 'youtube') {
+        const sub = cleanSubtitle(s);
+        if (!sub.error) {
+          room.subtitle = {
+            id: keepId(s.id) || randomCode(8),
+            sourceId: source.id,
+            label: sub.label,
+            vtt: sub.vtt,
+            by: cleanText(s.by, 40) || user.name,
+            auto: s.auto === true,
+            sync: cleanSubtitleSync(s.sync) || { offset: 0, ratio: 1, anchor: null },
+          };
+        }
+      }
+      const snapshot = room.snapshot();
+      socket.to(room.id).emit('restored', snapshot);
+      systemMessage(room, `♻️ Sunucu yeniden başlamıştı; oda ${user.name} sayesinde kaldığı yerden geri yüklendi.`);
+      ack({ ok: true, room: snapshot });
+    });
+
     socket.on('mode', (payload, ack) => {
       ack = fn(ack);
       const c = ctx();
@@ -505,6 +648,8 @@ function createApp(options = {}) {
       for (const r of rooms.values()) {
         clearTimeout(r.hostGraceTimer);
         clearTimeout(r.cleanupTimer);
+        clearTimeout(r.metaTimer);
+        if (r.autoPause) clearTimeout(r.autoPause.timer);
       }
       return new Promise((resolve) => io.close(() => resolve()));
     },
