@@ -91,7 +91,7 @@ function startFake() {
       res.writeHead(200, { 'Content-Type': 'application/x-subrip' });
       if (id === 1001) return res.end(win1254('1\r\n00:00:01,000 --> 00:00:04,000\r\nŞişeyi ığdır, gönül çöz!\r\n'));
       if (id === 1004) return res.end('Bu bir altyazı değil');
-      return res.end(`﻿1\n00:00:01,000 --> 00:00:04,000\nAltyazı ${id}\n`);
+      return res.end(`\uFEFF1\n00:00:01,000 --> 00:00:04,000\nAltyazı ${id}\n`);
     }
     json(404, { message: 'not found' });
   });
@@ -152,7 +152,7 @@ test('dosya adından arama bilgisi çıkarılır', () => {
 
 test('altyazı kodlaması çözülür (UTF-8, UTF-16, Windows-1254)', () => {
   assert.equal(decodeSubtitle(win1254('Şişeyi ığdır'), 'tr'), 'Şişeyi ığdır');
-  assert.equal(decodeSubtitle(Buffer.from('﻿Çok güzel', 'utf8'), 'tr'), 'Çok güzel');
+  assert.equal(decodeSubtitle(Buffer.from('\uFEFFÇok güzel', 'utf8'), 'tr'), 'Çok güzel');
   assert.equal(decodeSubtitle(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Gönül', 'utf16le')]), 'tr'), 'Gönül');
   assert.match(toVtt('1\r\n0:00:01,5 --> 00:00:04,000\r\nx'), /^WEBVTT\n\n1\n00:00:01\.500 --> 00:00:04\.000/);
 });

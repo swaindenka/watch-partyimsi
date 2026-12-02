@@ -103,7 +103,7 @@
 
   /** SRT -> WebVTT. VTT ise olduğu gibi döner. */
   function toVtt(text) {
-    const clean = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+    const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
     if (/^WEBVTT/.test(clean)) return clean;
     const body = clean.replace(/(\d{1,2}:\d{2}:\d{2}),(\d{1,3})/g, (_, hms, ms) => {
       const parts = hms.split(':');

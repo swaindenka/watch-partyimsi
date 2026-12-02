@@ -42,7 +42,7 @@ function decodeSubtitle(buf, lang) {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^﻿/, '');
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
   } catch {
     return new TextDecoder(FALLBACK_ENCODING[lang] || 'windows-1252').decode(bytes);
   }
@@ -50,7 +50,7 @@ function decodeSubtitle(buf, lang) {
 
 /** SRT -> WebVTT (istemcideki toVtt ile aynı kurallar). VTT ise olduğu gibi döner. */
 function toVtt(text) {
-  const clean = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   if (/^WEBVTT/.test(clean)) return clean;
   const body = clean.replace(/(\d{1,2}:\d{2}:\d{2}),(\d{1,3})/g, (_, hms, ms) => {
     const parts = hms.split(':');
