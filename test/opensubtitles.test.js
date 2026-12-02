@@ -148,8 +148,8 @@ test('dosya adından arama bilgisi çıkarılır', () => {
   assert.equal(isUsefulQuery('master'), false);
   assert.equal(isUsefulQuery('Gora'), true);
   assert.equal(isUsefulQuery('12'), false);
-  // Dosya adı yerine kimlik taşıyan linkler (ör. .../uWPLTPhgTah0b1qB04sf2WOwdlHm_rHBaHws)
-  assert.equal(isUsefulQuery(parseRelease('uWPLTPhgTah0b1qB04sf2WOwdlHm_rHBaHws').query), false);
+  // Dosya adı yerine kimlik taşıyan linkler (ör. .../Qz7rKp2mXv9LwT4bN8cYd1Hs_aBcDeF)
+  assert.equal(isUsefulQuery(parseRelease('Qz7rKp2mXv9LwT4bN8cYd1Hs_aBcDeF').query), false);
   assert.equal(isUsefulQuery('9f2c4e1a7b3d5e60aa'), false);
   assert.equal(isUsefulQuery('TheMatrix1999'), true);
   assert.equal(isUsefulQuery('Se7en'), true);

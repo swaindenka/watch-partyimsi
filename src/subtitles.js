@@ -105,7 +105,7 @@ function parseRelease(name) {
 }
 
 /** "index.m3u8" gibi anlamsız adlarla otomatik arama yapma. */
-/** Link kimliği gibi rastgele görünen kelime: "uWPLTPhgTah0b1qB04sf2WOwdlHm", "9f2c4e1a7b3d5e60" */
+/** Link kimliği gibi rastgele görünen kelime: "Qz7rKp2mXv9LwT4bN8cYd1Hs", "9f2c4e1a7b3d5e60" */
 function looksRandom(word) {
   const letterDigitSwitches = (word.match(/\p{L}(?=\d)|\d(?=\p{L})/gu) || []).length;
   if (word.length >= 10 && letterDigitSwitches >= 3) return true;
