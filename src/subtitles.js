@@ -105,9 +105,19 @@ function parseRelease(name) {
 }
 
 /** "index.m3u8" gibi anlamsız adlarla otomatik arama yapma. */
+/** Link kimliği gibi rastgele görünen kelime: "uWPLTPhgTah0b1qB04sf2WOwdlHm", "9f2c4e1a7b3d5e60" */
+function looksRandom(word) {
+  const letterDigitSwitches = (word.match(/\p{L}(?=\d)|\d(?=\p{L})/gu) || []).length;
+  if (word.length >= 10 && letterDigitSwitches >= 3) return true;
+  if (word.length >= 12 && /^[0-9a-f]+$/i.test(word) && /\d/.test(word) && /[a-f]/i.test(word)) return true;
+  return word.length >= 25;
+}
+
 function isUsefulQuery(query) {
-  const q = String(query || '').trim().toLowerCase();
+  const raw = String(query || '').trim();
+  const q = raw.toLowerCase();
   if ((q.match(/\p{L}/gu) || []).length < 2) return false;
+  if (raw.split(/\s+/).some(looksRandom)) return false;
   return !/^(index|master|playlist|video|movie|film|stream|output|download|media|file|chunklist)\d*$/.test(q);
 }
 

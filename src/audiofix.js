@@ -5,8 +5,8 @@
  * Link ile açılan videolarda sunucu sadece ses parçasını ffmpeg ile AAC'ye çevirir ve parça parça (HLS) yayınlar;
  * tarayıcılar bu sesi videoya kilitleyip çalar. Görüntü sunucudan geçmez, yine doğrudan linkten gelir.
  *
- * Güvenlik: Sunucu kullanıcının verdiği linki kendisi açtığı için özel/iç ağ adreslerine giden linkler reddedilir
- * ve ffmpeg'e sadece http/https protokolleri açılır (dosya okuma vb. kapalı).
+ * Güvenlik: Sunucu kullanıcının verdiği linki kendisi açtığı için özel/iç ağ adreslerine giden linkler reddedilir.
+ * ffmpeg linki kendisi açmaz; sadece yerel link geçidini (gateway.js) okur ve ona sadece http açıktır (dosya okuma vb. kapalı).
  */
 
 const fs = require('node:fs');
@@ -17,11 +17,24 @@ const crypto = require('node:crypto');
 const dns = require('node:dns/promises');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { createGateway, isPrivateAddress } = require('./gateway');
 
 /** Tarayıcıların (Chrome, Firefox, Safari) çalabildiği ses biçimleri; diğerleri çevrilir. */
 const BROWSER_AUDIO = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
 const SEGMENT_SECONDS = 6;
 const PROBE_TIMEOUT_MS = 30_000;
+
+/** Kullanılacak ffmpeg: FFMPEG_PATH > npm'deki hazır paket (ffmpeg-static) > sistemdeki ffmpeg */
+function findFfmpeg(env = process.env) {
+  if (env.FFMPEG_PATH) return env.FFMPEG_PATH;
+  try {
+    const p = require('ffmpeg-static');
+    if (p && fs.existsSync(p)) return p;
+  } catch {
+    /* isteğe bağlı paket kurulmamış */
+  }
+  return 'ffmpeg';
+}
 
 /** `ffmpeg -i` çıktısından süre ve ses parçalarını çıkarır. */
 function parseProbe(text) {
@@ -43,27 +56,6 @@ function pickAudioStream(info) {
   return info.audio.find((a) => a.isDefault) || info.audio[0];
 }
 
-function isPrivateAddress(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
-  }
-  const v = ip.toLowerCase();
-  if (v === '::' || v === '::1') return true;
-  if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(v);
-}
-
 /** Linkin özel/iç ağa gitmediğinden emin ol (sunucu üzerinden iç ağa erişimi engeller). */
 async function assertPublicUrl(urlStr, allowPrivate) {
   const u = new URL(urlStr);
@@ -81,16 +73,30 @@ async function assertPublicUrl(urlStr, allowPrivate) {
   }
 }
 
-/** ffmpeg hata mesajından linki (içinde erişim anahtarı olabilir) çıkar, kısa tut. */
-function cleanError(text) {
-  const lines = String(text)
+/** ffmpeg çıktısını linkler (içinde erişim anahtarı olabilir) çıkarılmış satırlara böler. */
+function sanitizeLines(text) {
+  return String(text)
     .split('\n')
     .map((l) => l.replace(/https?:\/\/\S+/g, '[link]').trim())
-    .filter((l) => l && !/^(Input|Output|Stream|Duration|Metadata|  )/.test(l));
+    .filter(Boolean);
+}
+
+/** ffmpeg hata mesajını kısa ve linksiz hale getirir. */
+function cleanError(text, exit = {}) {
+  const lines = sanitizeLines(text).filter((l) => !/^(Input|Output|Stream|Duration|Metadata)\b/.test(l));
   const last = lines.slice(-2).join(' · ');
   if (/403|Forbidden/i.test(last)) return 'Video sunucusu erişimi reddetti (403). Link süreli/kişiye özel olabilir.';
   if (/404|Not Found/i.test(last)) return 'Video bulunamadı (404).';
-  return (last || 'bilinmeyen hata').slice(0, 200);
+  if (/Invalid data found when processing input/i.test(last)) return 'Linkten gelen veri tanınan bir video dosyası değil.';
+  if (last) return last.slice(0, 200);
+  if (exit.signal) return `ffmpeg beklenmedik şekilde kapandı (${exit.signal}).`;
+  return `ffmpeg videoyu açamadı (çıkış kodu ${exit.code ?? '?'}).`;
+}
+
+/** Sunucu günlüğü için: ffmpeg çıktısının son satırları (linksiz). */
+function errorDetail(text, exit = {}) {
+  const tail = sanitizeLines(text).slice(-4).join(' | ');
+  return `kod=${exit.code ?? '-'} sinyal=${exit.signal || '-'}${tail ? ` | ${tail.slice(0, 600)}` : ' | (ffmpeg hiçbir şey yazmadı)'}`;
 }
 
 function playlistSeconds(text) {
@@ -116,22 +122,27 @@ function createAudioFixer(opts = {}) {
   const onUpdate = opts.onUpdate || (() => {});
   /** @type {Map<string, object>} */
   const jobs = new Map();
+  const gateway = createGateway({ allowPrivate: opts.allowPrivate });
   let version = null;
 
   fs.rmSync(baseDir, { recursive: true, force: true }); // önceki çalıştırmadan kalanlar
   fs.mkdirSync(baseDir, { recursive: true });
 
-  const inputArgs = (url, extra = []) => [
+  // ffmpeg sadece yerel link geçidini okur (gateway.js): http dışındaki her şey kapalı
+  const inputArgs = (inputUrl, extra = []) => [
     '-nostdin',
     '-hide_banner',
     '-protocol_whitelist',
-    'http,https,tcp,tls,crypto',
-    '-user_agent',
-    'Mozilla/5.0 (compatible; WatchPartyimsi/1.0)',
-    ...(/^https?:/.test(url) ? ['-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '10'] : []),
+    'http,tcp',
+    '-reconnect',
+    '1',
+    '-reconnect_on_network_error',
+    '1',
+    '-reconnect_delay_max',
+    '10',
     ...extra,
     '-i',
-    url,
+    inputUrl,
   ];
 
   /** ffmpeg var mı? (yoksa özellik kapalı) */
@@ -156,29 +167,40 @@ function createAudioFixer(opts = {}) {
   /** Linkteki ses biçimini öğren (dosyanın sadece başı okunur). */
   async function probe(url) {
     await assertPublicUrl(url, opts.allowPrivate);
-    const text = await new Promise((resolve, reject) => {
-      let err = '';
-      const p = spawn(ffmpegPath, inputArgs(url));
-      const timer = setTimeout(() => {
-        p.kill('SIGKILL');
-        reject(new Error('Video bilgisi zamanında okunamadı.'));
-      }, PROBE_TIMEOUT_MS);
-      p.stderr.on('data', (d) => {
-        if (err.length < 200_000) err += d;
+    const gate = await gateway.open(url);
+    try {
+      const { text, exit } = await new Promise((resolve, reject) => {
+        let err = '';
+        const p = spawn(ffmpegPath, inputArgs(gate.inputUrl));
+        const timer = setTimeout(() => {
+          p.kill('SIGKILL');
+          reject(new Error(gate.problem() || 'Video bilgisi zamanında okunamadı.'));
+        }, PROBE_TIMEOUT_MS);
+        p.stderr.on('data', (d) => {
+          if (err.length < 200_000) err += d;
+        });
+        p.on('error', (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+        p.on('close', (code, signal) => {
+          clearTimeout(timer);
+          resolve({ text: err, exit: { code, signal } });
+        });
       });
-      p.on('error', (e) => {
-        clearTimeout(timer);
-        reject(e);
-      });
-      p.on('close', () => {
-        clearTimeout(timer);
-        resolve(err);
-      });
-    });
-    const info = parseProbe(text);
-    if (!info.audio.length && !info.videoCodec) throw new Error(cleanError(text));
-    const stream = pickAudioStream(info);
-    return { ...info, stream, needsFix: Boolean(stream) && !BROWSER_AUDIO.has(stream.codec) };
+      const info = parseProbe(text);
+      if (/mpegurl/i.test((gate.entry.last && gate.entry.last.type) || '')) {
+        // Parça parça yayın (HLS): sesi tarayıcı/hls.js zaten çalar, çevrilmez
+        return { ...info, stream: null, needsFix: false, hls: true };
+      }
+      if (!info.audio.length && !info.videoCodec) {
+        throw Object.assign(new Error(gate.problem() || cleanError(text, exit)), { detail: errorDetail(text, exit) });
+      }
+      const stream = pickAudioStream(info);
+      return { ...info, stream, needsFix: Boolean(stream) && !BROWSER_AUDIO.has(stream.codec) };
+    } finally {
+      gate.close();
+    }
   }
 
   const keyOf = (url, stream) => crypto.createHash('sha1').update(`${url}#${stream.index}`).digest('hex').slice(0, 16);
@@ -210,11 +232,21 @@ function createAudioFixer(opts = {}) {
     if (next) start(next);
   }
 
-  function start(job) {
+  async function start(job) {
     job.state = 'working';
+    let gate;
+    try {
+      gate = await gateway.open(job.url);
+    } catch (e) {
+      job.state = 'failed';
+      job.error = e.message;
+      emit(job, true);
+      return runNext();
+    }
+    if (job.state === 'cancelled') return gate.close();
     const extra = opts.readrate ? ['-readrate', String(opts.readrate)] : [];
     const args = [
-      ...inputArgs(job.url, extra),
+      ...inputArgs(gate.inputUrl, extra),
       '-map',
       `0:${job.stream.index}`,
       '-vn',
@@ -273,6 +305,7 @@ function createAudioFixer(opts = {}) {
         .catch(() => {});
     });
     p.on('error', (e) => {
+      gate.close();
       job.state = 'failed';
       job.error = e.message;
       emit(job, true);
@@ -280,6 +313,7 @@ function createAudioFixer(opts = {}) {
     });
     p.on('close', (code, signal) => {
       job.proc = null;
+      gate.close();
       if (job.state === 'cancelled') return runNext();
       if (code === 0) {
         job.state = 'ready';
@@ -290,7 +324,8 @@ function createAudioFixer(opts = {}) {
         }
       } else {
         job.state = 'failed';
-        job.error = signal ? `ffmpeg durduruldu (${signal})` : cleanError(errText);
+        job.error = gate.problem() || cleanError(errText, { code, signal });
+        job.detail = errorDetail(errText, { code, signal });
       }
       emit(job, true);
       runNext();
@@ -345,11 +380,10 @@ function createAudioFixer(opts = {}) {
 
   function shutdown() {
     for (const j of jobs.values()) {
-      if (j.proc) {
-        j.state = 'cancelled';
-        j.proc.kill('SIGKILL');
-      }
+      if (j.state === 'working') j.state = 'cancelled';
+      if (j.proc) j.proc.kill('SIGKILL');
     }
+    gateway.close();
   }
 
   return {
@@ -369,4 +403,4 @@ function createAudioFixer(opts = {}) {
   };
 }
 
-module.exports = { createAudioFixer, parseProbe, pickAudioStream, isPrivateAddress, assertPublicUrl, cleanError, playlistSeconds, BROWSER_AUDIO };
+module.exports = { createAudioFixer, findFfmpeg, parseProbe, pickAudioStream, isPrivateAddress, assertPublicUrl, cleanError, errorDetail, playlistSeconds, BROWSER_AUDIO };

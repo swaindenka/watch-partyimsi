@@ -1,6 +1,7 @@
 'use strict';
 
 const { createApp } = require('./src/app');
+const { findFfmpeg } = require('./src/audiofix');
 
 // .env dosyası varsa yükle (Node 20.12+ yerleşik; ek paket gerekmez)
 if (typeof process.loadEnvFile === 'function') {
@@ -12,17 +13,6 @@ if (typeof process.loadEnvFile === 'function') {
 }
 
 /** ffmpeg: önce FFMPEG_PATH, sonra npm ile gelen ffmpeg-static, en son sistemdeki ffmpeg. */
-function findFfmpeg() {
-  if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
-  try {
-    const p = require('ffmpeg-static');
-    if (p && require('node:fs').existsSync(p)) return p;
-  } catch {
-    /* isteğe bağlı paket kurulmamış */
-  }
-  return 'ffmpeg';
-}
-
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 

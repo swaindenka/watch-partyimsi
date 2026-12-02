@@ -9,7 +9,8 @@ const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const { io: connect } = require('socket.io-client');
 const { createApp } = require('../src/app');
-const { parseProbe, pickAudioStream, isPrivateAddress, cleanError, playlistSeconds } = require('../src/audiofix');
+const { parseProbe, pickAudioStream, isPrivateAddress, cleanError, errorDetail, playlistSeconds, findFfmpeg } = require('../src/audiofix');
+const { createGateway, describeProblem } = require('../src/gateway');
 
 // ---------------------------------------------------------------- birim testleri
 
@@ -44,11 +45,82 @@ test('hata mesajından link (erişim anahtarı içerebilir) çıkarılır', () =
   assert.doesNotMatch(cleanError('[https @ 0x1] https://cdn.x.com/f.mkv?token=GIZLI: Connection refused'), /GIZLI|https:/);
   assert.match(cleanError('Server returned 403 Forbidden (access denied)'), /403/);
   assert.equal(playlistSeconds('#EXTM3U\n#EXTINF:6.000000,\na\n#EXTINF:4.5,\nb\n'), 10.5);
+  // ffmpeg hiçbir şey yazmadan çökerse bile sebep görünür ("bilinmeyen hata" değil)
+  assert.match(cleanError('', { code: null, signal: 'SIGSEGV' }), /SIGSEGV/);
+  assert.match(cleanError('Input #0, matroska\n  Duration: 00:01:00.00', { code: 1 }), /çıkış kodu 1/);
+  assert.match(cleanError('[link]: Invalid data found when processing input'), /tanınan bir video dosyası değil/);
+  assert.match(errorDetail('', { code: null, signal: 'SIGSEGV' }), /sinyal=SIGSEGV .*hiçbir şey yazmadı/);
+  assert.doesNotMatch(errorDetail('Error opening https://x.com/f.mkv?t=GIZLI', { code: 1 }), /GIZLI/);
+});
+
+test('sunucunun cevabı anlaşılır mesaja çevrilir', () => {
+  assert.match(describeProblem({ status: 403 }), /403/);
+  assert.match(describeProblem({ status: 404 }), /bulunamadı/);
+  assert.match(describeProblem({ status: 200, type: 'text/html; charset=utf-8' }), /web sayfasına gidiyor/);
+  assert.match(describeProblem({ error: 'ENOTFOUND' }), /bulunamadı/);
+  assert.match(describeProblem({ error: 'EPRIVATE' }), /özel bir ağ adresine/);
+  assert.equal(describeProblem({ status: 206, type: 'video/x-matroska' }), null);
+  assert.equal(describeProblem(null), null);
+});
+
+test('link geçidi: özel ağ adresine (alan adıyla da) bağlanmaz, bilinmeyen adresi açmaz', async () => {
+  const target = http.createServer((req, res) => res.end('iç ağ'));
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+  const port = target.address().port;
+  const gw = createGateway({ allowPrivate: false });
+  try {
+    for (const link of [`http://127.0.0.1:${port}/x`, `http://localhost:${port}/x`, 'ftp://example.com/film.mkv']) {
+      const g = await gw.open(link);
+      const res = await fetch(g.inputUrl);
+      assert.equal(res.status, 502, link);
+      assert.match(g.problem(), link.startsWith('ftp') ? /http\/https olmayan/ : /özel bir ağ adresine/, link);
+      g.close();
+    }
+    const g = await gw.open('https://example.com/f.mkv');
+    const base = g.inputUrl.replace(/\/g\/.*/, '');
+    g.close();
+    assert.equal((await fetch(g.inputUrl)).status, 404, 'kapatılan anahtar');
+    assert.equal((await fetch(`${base}/g/${'0'.repeat(32)}`)).status, 404, 'bilinmeyen anahtar');
+    assert.equal((await fetch(`${base}/`)).status, 404);
+    assert.equal(gw.size, 0);
+  } finally {
+    gw.close();
+    target.close();
+  }
+});
+
+test('link geçidi: aralık (Range) isteğini ve yönlendirmeyi iletir', async () => {
+  const body = Buffer.alloc(1000, 7);
+  const target = http.createServer((req, res) => {
+    if (req.url === '/git') return res.writeHead(302, { Location: '/film.mkv' }).end();
+    const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    if (!m) return res.writeHead(200, { 'Content-Type': 'video/x-matroska', 'Content-Length': body.length }).end(body);
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : body.length - 1;
+    res.writeHead(206, { 'Content-Type': 'video/x-matroska', 'Content-Range': `bytes ${a}-${b}/${body.length}`, 'Content-Length': b - a + 1 });
+    res.end(body.subarray(a, b + 1));
+  });
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+  const gw = createGateway({ allowPrivate: true });
+  try {
+    const g = await gw.open(`http://localhost:${target.address().port}/git`);
+    const res = await fetch(g.inputUrl, { headers: { Range: 'bytes=100-199' } });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('content-range'), 'bytes 100-199/1000');
+    assert.equal((await res.arrayBuffer()).byteLength, 100);
+    assert.equal(g.problem(), null);
+    g.close();
+  } finally {
+    gw.close();
+    target.close();
+  }
 });
 
 // ---------------------------------------------------------------- gerçek ffmpeg ile entegrasyon
 
-const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
+// Sunucuyla (Render) aynı ffmpeg: npm'deki hazır paket. Bu paket alan adı çözemez; testler bu yüzden linkleri
+// "localhost" adıyla verir (127.0.0.1 ile verilince sorun görünmüyordu).
+const FFMPEG = findFfmpeg();
 const hasFfmpeg = spawnSync(FFMPEG, ['-hide_banner', '-version']).status === 0;
 let media;
 let mediaUrl;
@@ -66,13 +138,15 @@ before(async () => {
   assert.equal(gen('film-eac3.mkv', 'eac3').status, 0);
   assert.equal(gen('film-opus.mkv', 'libopus').status, 0);
   mediaServer = http.createServer((req, res) => {
+    if (req.url === '/sayfa') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html>Giriş yapın</html>');
+    if (req.url === '/yonlendir') return res.writeHead(302, { Location: '/film-eac3.mkv' }).end();
     const file = path.join(media, path.basename(decodeURIComponent(req.url)));
     if (!fs.existsSync(file)) return res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': 'video/x-matroska' });
     fs.createReadStream(file).pipe(res);
   });
   await new Promise((r) => mediaServer.listen(0, '127.0.0.1', r));
-  mediaUrl = `http://127.0.0.1:${mediaServer.address().port}`;
+  mediaUrl = `http://localhost:${mediaServer.address().port}`;
   wp = createApp({ audioFix: { ffmpegPath: FFMPEG, allowPrivate: true, baseDir: path.join(media, 'ses') } });
   url = `http://127.0.0.1:${(await wp.listen(0, '127.0.0.1')).port}`;
   await wp.ready;
@@ -148,6 +222,25 @@ test('E-AC3 sesli link: ses sunucuda AAC\'ye çevrilip parça parça yayınlanı
   assert.equal(health.audioFix.lastCheck.result, 'çevriliyor');
 });
 
+test('yönlendiren link takip edilir; web sayfası açan link için anlaşılır mesaj', { skip: !hasFfmpeg && 'ffmpeg yok' }, async () => {
+  const info = await wp.audioFixer.probe(`${mediaUrl}/yonlendir`);
+  assert.equal(info.stream.codec, 'eac3');
+  assert.equal(info.needsFix, true);
+
+  const a = client(url);
+  await call(a, 'join', { roomId: 'sestest6', name: 'Ali', clientId: 'ses-ali-6' });
+  const done = untilAudio(a, (x) => x.state !== 'probing');
+  const msg = new Promise((r) => a.on('chat', (m) => m.system && /kontrol edemedi/.test(m.text) && r(m.text)));
+  await call(a, 'source', { type: 'url', url: `${mediaUrl}/sayfa` });
+  const { audio } = await done;
+  assert.equal(audio.state, 'failed');
+  assert.match(await msg, /web sayfasına gidiyor/);
+  const h = await (await fetch(`${url}/healthz`)).json();
+  assert.equal(h.audioFix.lastCheck.result, 'kontrol edilemedi');
+  assert.match(h.audioFix.lastCheck.detail, /kod=/);
+  assert.doesNotMatch(JSON.stringify(h), /localhost:\d+\/sayfa/, 'healthz link içermez');
+});
+
 test('sesi zaten çalınabilen (Opus) link çevrilmez', { skip: !hasFfmpeg && 'ffmpeg yok' }, async () => {
   const a = client(url);
   await call(a, 'join', { roomId: 'sestest3', name: 'Ali', clientId: 'ses-ali-3' });
@@ -174,7 +267,7 @@ test('özel ağ adresine giden link sunucuda açılmaz', { skip: !hasFfmpeg && '
   assert.match(await msg, /sesini kontrol edemedi: Bu link özel bir ağ adresine/, 'sebep sohbete yazılır');
   const h = await (await fetch(`${sUrl}/healthz`)).json();
   assert.equal(h.audioFix.lastCheck.result, 'kontrol edilemedi');
-  assert.doesNotMatch(JSON.stringify(h), /127\.0\.0\.1:\d+\/film/, 'healthz link içermez');
+  assert.doesNotMatch(JSON.stringify(h), /localhost:\d+\/film/, 'healthz link içermez');
   a.disconnect();
   await strict.close();
 });

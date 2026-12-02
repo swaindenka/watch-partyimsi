@@ -61,6 +61,9 @@ function createApp(options = {}) {
             if (prev !== 'ready' && info.state === 'ready') systemMessage(room, '✅ Ses tamamen hazır; filmin her yerine sesli atlanabilir.');
             if (prev !== 'failed' && info.state === 'failed') systemMessage(room, `⚠️ Ses çevrilemedi: ${info.error}`);
           }
+          if (info.state === 'failed') {
+            console.warn(`🔊 Ses çevirme başarısız: ${info.error}${job.detail ? ` [${job.detail}]` : ''}`);
+          }
         },
       })
     : null;
@@ -277,7 +280,7 @@ function createApp(options = {}) {
       if (!stillHere()) return;
       lastAudioCheck = {
         at: new Date().toISOString(),
-        result: info.needsFix ? 'çevriliyor' : 'çevirmeye gerek yok',
+        result: info.hls ? 'parça parça yayın (HLS), çevrilmez' : info.needsFix ? 'çevriliyor' : 'çevirmeye gerek yok',
         codec: info.stream ? info.stream.codec : null,
         audioTracks: info.audio.map((a) => a.codec),
         video: info.videoCodec,
@@ -296,7 +299,9 @@ function createApp(options = {}) {
         }
       }
     } catch (err) {
-      lastAudioCheck = { at: new Date().toISOString(), result: 'kontrol edilemedi', error: err.message };
+      lastAudioCheck = { at: new Date().toISOString(), result: 'kontrol edilemedi', error: err.message, detail: err.detail || null };
+      // Sunucu günlüğüne (Render → Logs) ayrıntı; link yazılmaz
+      console.warn(`🔊 Ses kontrolü başarısız: ${err.message}${err.detail ? ` [${err.detail}]` : ''}`);
       if (!stillHere()) return;
       source.audio = { state: 'failed', error: err.message };
       systemMessage(room, `⚠️ Sunucu bu videonun sesini kontrol edemedi: ${err.message} Ses çıkmazsa sebebi bu olabilir.`);

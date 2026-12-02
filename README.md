@@ -136,8 +136,14 @@ Bilinmesi gerekenler:
 - **ffmpeg:** `npm install` ile `ffmpeg-static` paketi ffmpeg'i otomatik getirir. Açılışta
   `🔊 Ses düzeltici açık (ffmpeg …)` yazmalı; `/healthz` adresinde `audioFix.enabled` görünür.
   Kapatmak için `AUDIOFIX=0`; başka bir ffmpeg kullanmak için `FFMPEG_PATH=/yol/ffmpeg`.
+- **Link geçidi:** ffmpeg linki kendisi açmaz; Node linki açıp (https, yönlendirmeler dahil) ffmpeg'e sunucunun
+  içinden aktarır. Sebebi: npm'deki hazır ffmpeg paketi alan adı çözemez ve `https://site.com/...` gibi linklerde
+  sessizce çöker.
 - **Güvenlik:** Sunucu linki kendisi açtığı için özel/iç ağ adreslerine giden linkler (ör. `192.168.x.x`,
-  `localhost`) reddedilir; ffmpeg'e sadece http/https açıktır.
+  `localhost`) reddedilir; bu kontrol her yönlendirmede ve her bağlantıda yapılır.
+- **Ses kontrol edilemezse** sebebi sohbete yazılır (ör. "Video sunucusu erişimi reddetti (403)", "Link videoya
+  değil bir web sayfasına gidiyor"). Ayrıntı sunucu günlüğünde `🔊 Ses kontrolü başarısız: …` satırında ve
+  `/healthz` adresinde `audioFix.lastCheck` altında görünür (linkin kendisi yazılmaz).
 - **Yerel dosyalarda** henüz otomatik değil (dosya sunucuya gitmediği için). Şimdilik sesi aşağıdaki ffmpeg
   komutuyla bir kez çevirin; tarayıcıda çevirme yol haritasında.
 

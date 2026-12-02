@@ -148,6 +148,12 @@ test('dosya adından arama bilgisi çıkarılır', () => {
   assert.equal(isUsefulQuery('master'), false);
   assert.equal(isUsefulQuery('Gora'), true);
   assert.equal(isUsefulQuery('12'), false);
+  // Dosya adı yerine kimlik taşıyan linkler (ör. .../uWPLTPhgTah0b1qB04sf2WOwdlHm_rHBaHws)
+  assert.equal(isUsefulQuery(parseRelease('uWPLTPhgTah0b1qB04sf2WOwdlHm_rHBaHws').query), false);
+  assert.equal(isUsefulQuery('9f2c4e1a7b3d5e60aa'), false);
+  assert.equal(isUsefulQuery('TheMatrix1999'), true);
+  assert.equal(isUsefulQuery('Se7en'), true);
+  assert.equal(isUsefulQuery('Blade Runner'), true);
 });
 
 test('altyazı kodlaması çözülür (UTF-8, UTF-16, Windows-1254)', () => {
