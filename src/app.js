@@ -270,8 +270,17 @@ function createApp(options = {}) {
   /** Teşhis için son ses kontrolünün sonucu (/healthz'te görünür; link içermez). */
   let lastAudioCheck = null;
 
+  /** Hiçbir odanın açık videosuna ait olmayan yarım çevirileri durdur. */
+  function releaseAudioJobs(extraKey) {
+    if (!audioFixer) return;
+    const keep = new Set(extraKey ? [extraKey] : []);
+    for (const r of rooms.values()) if (r.source && r.source.audio && r.source.audio.key) keep.add(r.source.audio.key);
+    audioFixer.release(keep);
+  }
+
   async function checkAudio(room, source) {
-    if (!audioFixer || !audioFixReady || source.type !== 'url') return;
+    if (!audioFixer) return;
+    if (!audioFixReady || source.type !== 'url') return releaseAudioJobs();
     const stillHere = () => room.source === source && rooms.get(room.id) === room;
     source.audio = { state: 'probing' };
     io.to(room.id).emit('audiofix', { sourceId: source.id, audio: source.audio });
@@ -288,6 +297,8 @@ function createApp(options = {}) {
       if (!info.needsFix) {
         source.audio = { state: 'ok', codec: info.stream ? info.stream.codec : null };
       } else {
+        // Önce eski (artık izlenmeyen) çeviriyi durdur ki bu video sırada beklemesin
+        releaseAudioJobs(audioFixer.keyFor(source.url, info.stream));
         const job = audioFixer.ensureJob(source.url, info);
         source.audio = audioFixer.publicInfo(job);
         if (job.state !== 'ready') {
@@ -306,6 +317,7 @@ function createApp(options = {}) {
       source.audio = { state: 'failed', error: err.message };
       systemMessage(room, `⚠️ Sunucu bu videonun sesini kontrol edemedi: ${err.message} Ses çıkmazsa sebebi bu olabilir.`);
     }
+    if (source.audio.state === 'ok' || source.audio.state === 'failed') releaseAudioJobs();
     io.to(room.id).emit('audiofix', { sourceId: source.id, audio: source.audio });
   }
 
@@ -357,7 +369,10 @@ function createApp(options = {}) {
         room.hostGraceTimer = null;
         clearTimeout(room.cleanupTimer);
         room.cleanupTimer = setTimeout(() => {
-          if (room.users.size === 0) rooms.delete(room.id);
+          if (room.users.size === 0) {
+            rooms.delete(room.id);
+            releaseAudioJobs();
+          }
         }, opts.emptyRoomTtlMs);
         room.cleanupTimer.unref?.();
         return;

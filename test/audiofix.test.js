@@ -241,6 +241,49 @@ test('yönlendiren link takip edilir; web sayfası açan link için anlaşılır
   assert.doesNotMatch(JSON.stringify(h), /localhost:\d+\/sayfa/, 'healthz link içermez');
 });
 
+test('video değişince izlenmeyen yarım çeviri durur, yeni videonun sesi sırada beklemez', { skip: !hasFfmpeg && 'ffmpeg yok' }, async () => {
+  // Gerçek zamanlı okuma: 20 sn'lik ses ~20 sn'de çevrilir, test boyunca "çalışıyor" kalır
+  const slow = createApp({ audioFix: { ffmpegPath: FFMPEG, allowPrivate: true, readrate: 1, baseDir: path.join(media, 'ses-yavas') } });
+  const sUrl = `http://127.0.0.1:${(await slow.listen(0, '127.0.0.1')).port}`;
+  await slow.ready;
+  try {
+    const a = client(sUrl);
+    const b = client(sUrl);
+    await call(a, 'join', { roomId: 'sestest7', name: 'Ali', clientId: 'ses-ali-7' });
+    await call(b, 'join', { roomId: 'sestest8', name: 'Banu', clientId: 'ses-banu-8' });
+    const first = untilAudio(a, (x) => x.state === 'working');
+    await call(a, 'source', { type: 'url', url: `${mediaUrl}/film-eac3.mkv` });
+    const { audio: a1 } = await first;
+
+    // Başka oda aynı filmi açıp sonra vazgeçerse, ilk odanın çevirisi devam eder
+    const shared = untilAudio(b, (x) => x.state === 'working');
+    await call(b, 'source', { type: 'url', url: `${mediaUrl}/film-eac3.mkv` });
+    assert.equal((await shared).audio.key, a1.key);
+    const bOk = untilAudio(b, (x) => x.state === 'ok');
+    await call(b, 'source', { type: 'url', url: `${mediaUrl}/film-opus.mkv` });
+    await bOk;
+    assert.equal(slow.audioFixer.jobs.get(a1.key).state, 'working', 'hâlâ izlenen çeviri sürüyor');
+
+    // Aynı oda başka bir (yine çevrilmesi gereken) video açınca: eskisi durur, yenisi hemen başlar
+    const second = untilAudio(a, (x) => x.state !== 'probing');
+    await call(a, 'source', { type: 'url', url: `${mediaUrl}/yonlendir` });
+    const { audio: a2, seen } = await second;
+    assert.notEqual(a2.key, a1.key);
+    assert.equal(a2.state, 'working', `sırada beklememeli: ${seen.join(' → ')}`);
+    assert.equal(slow.audioFixer.jobs.has(a1.key), false, 'izlenmeyen çeviri silindi');
+
+    // Çevrilmesi gerekmeyen videoya geçince o da durur
+    const third = untilAudio(a, (x) => x.state === 'ok');
+    await call(a, 'source', { type: 'url', url: `${mediaUrl}/film-opus.mkv` });
+    await third;
+    assert.equal(slow.audioFixer.jobs.size, 0);
+    a.disconnect();
+    b.disconnect();
+  } finally {
+    await slow.close();
+  }
+});
+
 test('sesi zaten çalınabilen (Opus) link çevrilmez', { skip: !hasFfmpeg && 'ffmpeg yok' }, async () => {
   const a = client(url);
   await call(a, 'join', { roomId: 'sestest3', name: 'Ali', clientId: 'ses-ali-3' });

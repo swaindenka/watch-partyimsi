@@ -373,6 +373,24 @@ function createAudioFixer(opts = {}) {
     }
   }
 
+  /**
+   * Hiçbir odada açık olmayan videoların yarım kalan çevirilerini durdur (tek çeviri hakkını boşuna harcamasın,
+   * yeni açılan videonun sesi sırada beklemesin). Bitmiş çeviriler önbellekte kalır.
+   * @param {Set<string>} keepKeys Hâlâ kullanılan iş anahtarları
+   */
+  function release(keepKeys) {
+    let changed = false;
+    for (const job of [...jobs.values()]) {
+      if (keepKeys.has(job.key) || (job.state !== 'working' && job.state !== 'queued')) continue;
+      job.state = 'cancelled';
+      if (job.proc) job.proc.kill('SIGKILL');
+      jobs.delete(job.key);
+      fs.rm(job.dir, { recursive: true, force: true }, () => {});
+      changed = true;
+    }
+    if (changed) runNext();
+  }
+
   function touch(key) {
     const job = jobs.get(key);
     if (job) job.lastUsed = Date.now();
@@ -391,6 +409,8 @@ function createAudioFixer(opts = {}) {
     check,
     probe,
     ensureJob,
+    release,
+    keyFor: keyOf,
     publicInfo,
     touch,
     shutdown,
