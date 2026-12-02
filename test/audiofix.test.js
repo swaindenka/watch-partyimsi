@@ -144,6 +144,8 @@ test('E-AC3 sesli link: ses sunucuda AAC\'ye çevrilip parça parça yayınlanı
   assert.equal((await fetch(`${url}/ses/..%2f..%2fpackage.json`)).status, 404);
   const health = await (await fetch(`${url}/healthz`)).json();
   assert.equal(health.audioFix.enabled, true);
+  assert.equal(health.audioFix.lastCheck.codec, 'eac3');
+  assert.equal(health.audioFix.lastCheck.result, 'çevriliyor');
 });
 
 test('sesi zaten çalınabilen (Opus) link çevrilmez', { skip: !hasFfmpeg && 'ffmpeg yok' }, async () => {
@@ -163,11 +165,16 @@ test('özel ağ adresine giden link sunucuda açılmaz', { skip: !hasFfmpeg && '
   const a = client(sUrl);
   await call(a, 'join', { roomId: 'sestest4', name: 'Ali', clientId: 'ses-ali-4' });
   const done = untilAudio(a, (x) => x.state !== 'probing');
+  const msg = new Promise((r) => a.on('chat', (m) => m.system && /kontrol edemedi/.test(m.text) && r(m.text)));
   await call(a, 'source', { type: 'url', url: `${mediaUrl}/film-eac3.mkv` });
   const { audio } = await done;
   assert.equal(audio.state, 'failed');
   assert.match(audio.error, /özel bir ağ adresine/);
   assert.equal(strict.audioFixer.jobs.size, 0);
+  assert.match(await msg, /sesini kontrol edemedi: Bu link özel bir ağ adresine/, 'sebep sohbete yazılır');
+  const h = await (await fetch(`${sUrl}/healthz`)).json();
+  assert.equal(h.audioFix.lastCheck.result, 'kontrol edilemedi');
+  assert.doesNotMatch(JSON.stringify(h), /127\.0\.0\.1:\d+\/film/, 'healthz link içermez');
   a.disconnect();
   await strict.close();
 });

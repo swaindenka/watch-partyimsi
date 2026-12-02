@@ -1258,6 +1258,22 @@
     p.audioChecked = true;
     if (p.audioMissing() === true) {
       state.audioWarned = true;
+      // Neden çözülemediğini açıkla: yerel dosya mı, sunucu mu çeviremedi?
+      let why = "Çözüm: dosyanın sesini AAC'ye çevirmek — komut README'de.";
+      if (state.source && state.source.type === 'file') {
+        why =
+          'Ses düzeltici şimdilik sadece link ile açılan videolarda çalışıyor; yerel dosyanın sesini README\'deki ' +
+          'ffmpeg komutuyla bir kez AAC\'ye çevirin.';
+      } else if (a && a.state === 'failed') {
+        why = `Sunucu sesi çeviremedi: ${a.error || 'bilinmeyen hata'}`;
+      } else if (a && a.state === 'ok') {
+        why =
+          `Sunucu bu sesi (${String(a.codec || '?').toUpperCase()}) tarayıcının çalabileceği bir biçim sanıp çevirmedi; ` +
+          'bu bilgiyi geliştiriciye iletin.';
+      } else if (!a) {
+        why = 'Sunucudaki ses düzeltici kapalı görünüyor (sitenin /healthz sayfasında "audioFix" kısmına bakın).';
+      }
+      $('#audioWarnWhy').textContent = why;
       $('#audioWarn').hidden = false;
     }
   }

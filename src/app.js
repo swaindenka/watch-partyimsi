@@ -89,7 +89,7 @@ function createApp(options = {}) {
       users,
       // Teşhis: otomatik altyazı açık mı, hesapla mı, son hata ne? (gizli bilgi içermez)
       audioFix: audioFixer
-        ? { enabled: audioFixReady, ffmpeg: audioFixer.version, jobs: audioFixer.jobs.size }
+        ? { enabled: audioFixReady, ffmpeg: audioFixer.version, jobs: audioFixer.jobs.size, lastCheck: lastAudioCheck }
         : { enabled: false },
       opensubtitles: os
         ? {
@@ -264,6 +264,9 @@ function createApp(options = {}) {
   }
 
   /** Link açılınca: ses tarayıcıda çalmayacak bir biçimdeyse (AC3/E-AC3/DTS…) sunucuda çevirmeye başla. */
+  /** Teşhis için son ses kontrolünün sonucu (/healthz'te görünür; link içermez). */
+  let lastAudioCheck = null;
+
   async function checkAudio(room, source) {
     if (!audioFixer || !audioFixReady || source.type !== 'url') return;
     const stillHere = () => room.source === source && rooms.get(room.id) === room;
@@ -272,6 +275,13 @@ function createApp(options = {}) {
     try {
       const info = await audioFixer.probe(source.url);
       if (!stillHere()) return;
+      lastAudioCheck = {
+        at: new Date().toISOString(),
+        result: info.needsFix ? 'çevriliyor' : 'çevirmeye gerek yok',
+        codec: info.stream ? info.stream.codec : null,
+        audioTracks: info.audio.map((a) => a.codec),
+        video: info.videoCodec,
+      };
       if (!info.needsFix) {
         source.audio = { state: 'ok', codec: info.stream ? info.stream.codec : null };
       } else {
@@ -286,8 +296,10 @@ function createApp(options = {}) {
         }
       }
     } catch (err) {
+      lastAudioCheck = { at: new Date().toISOString(), result: 'kontrol edilemedi', error: err.message };
       if (!stillHere()) return;
       source.audio = { state: 'failed', error: err.message };
+      systemMessage(room, `⚠️ Sunucu bu videonun sesini kontrol edemedi: ${err.message} Ses çıkmazsa sebebi bu olabilir.`);
     }
     io.to(room.id).emit('audiofix', { sourceId: source.id, audio: source.audio });
   }
