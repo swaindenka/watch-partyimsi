@@ -112,6 +112,27 @@ Diğer ayrıntılar:
 - OpenSubtitles'ın **günlük indirme sınırı** vardır (hesap türüne göre değişir; ücretsiz hesapta düşüktür).
   Kalan hak arama penceresinde gösterilir. Aynı altyazıyı tekrar seçmek hak harcamaz (sunucu yeniden başlayana kadar).
 
+## Anime altyazıları
+
+Anime dosyaları genelde fansub adlandırmasıyla gelir ve OpenSubtitles bunları doğrudan tanımaz. Otomatik altyazı
+bunun için ayrıca şunları yapar:
+
+- **Ad çözme:** `[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD1234].mkv` → "Sousou no Frieren", 5. bölüm.
+  `S2 - 05`, `2nd Season`, `(Season 3)`, `11v2`, `Episode 120`, `E1071`, `3. Sezon 12. Bölüm` de tanınır.
+- **Japonca ad → İngilizce ad:** OpenSubtitles'ta bulunamazsa [AniList](https://anilist.co)'ten (ücretsiz, anahtar
+  gerekmez) İngilizce adı öğrenip onunla arar: "Sousou no Frieren" → "Frieren: Beyond Journey's End".
+- **Baştan sona numaralı bölümler:** "Jujutsu Kaisen - 25" gibi adlarda, devam sezonunun adında sezon açıkça
+  yazıyorsa ("2nd Season", "Season 3 Part 2") bölüm sezon/bölüme çevrilir (2. sezon 1. bölüm). Sezon
+  anlaşılamazsa tahmin edilmez.
+- **Yanlış sezon koruması:** Aynı bölüm numarası birden fazla sezonda varsa altyazı otomatik eklenmez; sohbette
+  yazar ve "🔎 Altyazı bul" listesinde sezonlar (S1E3, S3E3) görünür.
+- **Son çare:** Bölüm bilgisi girilmeden yüklenmiş altyazılarda sürüm adındaki bölüm numarasına bakılır
+  ("[Grup] One Piece - 1071").
+- **Türkçesi yoksa** İngilizce altyazı olup olmadığı söylenir; "🔎 Altyazı bul"da dili İngilizce seçip eklenebilir.
+
+Elle aramada arama kutusu `Jujutsu Kaisen S02E01` ya da `Sousou no Frieren - 05` biçiminde dolar; bölüm kısmını
+silerseniz dizinin bütün altyazıları listelenir. AniList'i kapatmak için `ANILIST=0`.
+
 ## Videonun sesi çıkmıyorsa
 
 Film dosyalarında (özellikle MKV) ses çoğunlukla **AC3, E-AC3 ("DDP5.1"), DTS ya da TrueHD** biçimindedir;

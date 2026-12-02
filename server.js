@@ -24,6 +24,9 @@ const watchParty = createApp({
     apiUrl: process.env.OPENSUBTITLES_API_URL,
     userAgent: process.env.OPENSUBTITLES_USER_AGENT,
     defaultLang: process.env.SUBTITLE_LANGUAGE || 'tr',
+    // Anime adlarını İngilizce ada / sezon-bölüme çevirmek için AniList (ANILIST=0 ile kapatılır)
+    anilist: process.env.ANILIST !== '0',
+    anilistUrl: process.env.ANILIST_API_URL,
   },
   // AC3/E-AC3/DTS sesli videolarda sesi AAC'ye çevirir (AUDIOFIX=0 ile kapatılır)
   audioFix:

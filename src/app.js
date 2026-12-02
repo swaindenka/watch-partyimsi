@@ -22,7 +22,8 @@ const {
 } = require('./rooms');
 const { OpenSubtitlesClient } = require('./opensubtitles');
 const { createAudioFixer } = require('./audiofix');
-const { LANGUAGES, normalizeLang, decodeSubtitle, toVtt, parseRelease, isUsefulQuery, rankResults } = require('./subtitles');
+const { LANGUAGES, normalizeLang, decodeSubtitle, toVtt, parseRelease, releaseHasEpisode, isUsefulQuery, rankResults } = require('./subtitles');
+const { AniListClient } = require('./anilist');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -46,6 +47,8 @@ function createApp(options = {}) {
   const subOpts = opts.subtitles || {};
   const defaultLang = normalizeLang(subOpts.defaultLang, 'tr');
   const os = subOpts.apiKey ? new OpenSubtitlesClient(subOpts) : null;
+  // Anime adları için (OpenSubtitles açıksa; ANILIST=0 ile kapatılabilir)
+  const anilist = os && subOpts.anilist !== false ? new AniListClient({ apiUrl: subOpts.anilistUrl }) : null;
 
   // ------------------------------------------------------------ ses düzeltici
   let audioFixReady = false;
@@ -101,6 +104,7 @@ function createApp(options = {}) {
             language: defaultLang,
             remainingDownloads: os.remaining ?? os.allowedDownloads,
             lastError: os.lastError,
+            anilist: anilist ? { enabled: true, lastError: anilist.lastError } : { enabled: false },
           }
         : { enabled: false, reason: 'OPENSUBTITLES_API_KEY tanımlı değil' },
     });
@@ -214,15 +218,92 @@ function createApp(options = {}) {
   }
 
   /** Aramayı dener; sonuç çıkmazsa daha gevşek aramalarla tekrar dener. Sonuçlar uygunluğa göre sıralı döner. */
-  async function searchSubtitles(p, fileName) {
-    const attempts = [p];
-    if (p.year) attempts.push({ ...p, year: null });
-    if (p.hash && p.query) attempts.push({ lang: p.lang, hash: p.hash });
-    for (const a of attempts) {
-      const results = await os.search(a);
-      if (results.length) return rankResults(results, fileName, p);
+  /**
+   * Kademeli arama. Önce dosya adındaki bilgiyle; bulamazsa sezonsuz bölüm, kısaltılmış ad, (anime için)
+   * AniList'teki İngilizce ad / sezon karşılığı ve son çare sürüm adında bölüm numarası geçenler denenir.
+   * @returns {Promise<{results: object[], ambiguous: number[]|null, mapped: {season, episode}|null}>}
+   */
+  async function searchSubtitles(p, fileName, { maxAttempts = 9 } = {}) {
+    const ep = p.episode;
+    const tried = new Set();
+    let budget = maxAttempts;
+    // Dosyayla birebir eşleşen her zaman kabul; bölüm bilgisi girilmemişse sürüm adında bölüm geçmeli
+    const sameEpisode = (want) => (r) =>
+      r.hashMatch ||
+      ((r.episode == null ? releaseHasEpisode(r.release, want.episode) : r.episode === want.episode) &&
+        (want.season == null || r.season == null || r.season === want.season));
+
+    async function attempt(params, accept = () => true) {
+      const a = { lang: p.lang, ...params };
+      const key = JSON.stringify(a);
+      if (tried.has(key) || budget <= 0) return null;
+      tried.add(key);
+      budget--;
+      const results = (await os.search(a)).filter(accept);
+      if (!results.length) return null;
+      const ranked = rankResults(results, fileName, { season: a.season ?? null, episode: a.episode ?? ep });
+      // Sezon bilinmeden bulunan bölüm birden fazla sezonda varsa hangisi olduğu belli değil
+      const seasons = [...new Set(ranked.filter((r) => r.season != null).map((r) => r.season))].sort((x, y) => x - y);
+      const ambiguous = a.season == null && ep != null && seasons.length > 1 && !ranked[0].hashMatch ? seasons : null;
+      return { results: ranked, ambiguous, mapped: null };
     }
-    return [];
+
+    const queries = [p.query, ...(p.altQueries || [])].filter(Boolean);
+    const plan = [];
+    if (ep == null) {
+      for (const q of queries) {
+        plan.push([{ query: q, hash: p.hash, year: p.year, season: p.season }]);
+        if (p.year) plan.push([{ query: q, hash: p.hash, season: p.season }]);
+      }
+    } else if (p.season != null) {
+      for (const q of queries) plan.push([{ query: q, hash: p.hash, season: p.season, episode: ep }]);
+    } else {
+      // Anime: sezon yazmıyor (çoğunlukla tek sezon ya da baştan sona numaralı)
+      queries.forEach((q, i) => {
+        plan.push([{ query: q, hash: p.hash, episode: ep }, sameEpisode({ episode: ep })]);
+        if (i === 0) plan.push([{ query: q, season: 1, episode: ep }, sameEpisode({ season: 1, episode: ep })]);
+      });
+    }
+    if (p.hash) plan.push([{ hash: p.hash }]);
+    for (const [params, accept] of plan) {
+      const found = await attempt(params, accept);
+      if (found) return found;
+    }
+
+    // Japonca ad → İngilizce ad, baştan sona bölüm numarası → sezon/bölüm
+    if (anilist && p.query) {
+      const info = await anilist.lookup(p.query, p.season == null ? ep : null);
+      if (info) {
+        const names = info.season != null ? [p.query, ...info.titles] : info.titles;
+        for (const q of names) {
+          let found;
+          if (info.season != null) {
+            const want = { season: info.season, episode: info.episode };
+            found = await attempt({ query: q, ...want }, sameEpisode(want));
+            if (found) found.mapped = want;
+          } else if (ep == null) {
+            found = await attempt({ query: q, year: p.year }) || (p.year ? await attempt({ query: q }) : null);
+          } else if (p.season != null) {
+            found = await attempt({ query: q, season: p.season, episode: ep }, sameEpisode({ season: p.season, episode: ep }));
+          } else {
+            found = await attempt({ query: q, episode: ep }, sameEpisode({ episode: ep }));
+          }
+          if (found) return found;
+        }
+      }
+    }
+
+    // Son çare: sadece adla ara, sürüm adında bu bölüm geçenleri al ("[Grup] Ad - 05 (1080p)")
+    if (ep != null) {
+      for (const q of queries) {
+        const found = await attempt({ query: q }, (r) => releaseHasEpisode(r.release, ep) && (p.season == null || r.season == null || r.season === p.season));
+        if (found) {
+          found.ambiguous = null;
+          return found;
+        }
+      }
+    }
+    return { results: [], ambiguous: null, mapped: null };
   }
 
   async function downloadVtt(result, lang) {
@@ -239,19 +320,44 @@ function createApp(options = {}) {
     return { ...parsed, lang, hash: source.hash || null };
   }
 
+  const pad2 = (n) => String(n).padStart(2, '0');
+  /** Arama kutusunda gösterilecek metin: "Sousou no Frieren - 05", "Jujutsu Kaisen S02E01" */
+  function displayQuery(p) {
+    if (!p.query) return '';
+    if (p.episode == null) return p.query;
+    return p.season != null ? `${p.query} S${pad2(p.season)}E${pad2(p.episode)}` : `${p.query} - ${pad2(p.episode)}`;
+  }
+  const seasonList = (seasons) => seasons.map((x) => `${x}.`).join(', ').replace(/, ([^,]*)$/, ' ve $1');
+
   /** Yeni video açılınca odanın dilinde en uygun altyazıyı bulup herkese yükler. */
   async function autoFetchSubtitle(room, source) {
     const lang = room.subtitleLang;
     const params = searchParamsFor(source, lang);
     if (!params.hash && !params.query) return;
     const stillValid = () => room.source === source && !room.subtitle && rooms.get(room.id) === room;
-    systemMessage(room, `🔎 OpenSubtitles'ta ${LANGUAGES[lang]} altyazı aranıyor: "${params.query || source.title}"…`);
+    const what = params.episode == null ? '' : params.season != null ? ` (${params.season}. sezon ${params.episode}. bölüm)` : ` (${params.episode}. bölüm)`;
+    systemMessage(room, `🔎 OpenSubtitles'ta ${LANGUAGES[lang]} altyazı aranıyor: "${params.query || source.title}"${what}…`);
     try {
-      const results = await searchSubtitles(params, source.title);
+      const { results, ambiguous, mapped } = await searchSubtitles(params, source.title);
       if (!stillValid()) return;
       const best = results[0];
       if (!best) {
-        systemMessage(room, `💬 ${LANGUAGES[lang]} altyazı bulunamadı. "🔎 Altyazı bul" ile farklı bir arama deneyebilirsiniz.`);
+        let hint = '"🔎 Altyazı bul" ile farklı bir arama deneyebilirsiniz.';
+        if (lang !== 'en') {
+          // Animelerde Türkçe altyazı az: en azından İngilizcesi var mı söyle
+          const en = await searchSubtitles({ ...params, lang: 'en' }, source.title, { maxAttempts: 4 }).catch(() => null);
+          if (!stillValid()) return;
+          if (en && en.results.length) hint = 'İngilizce altyazı var: "🔎 Altyazı bul"da dili İngilizce seçip ekleyebilirsiniz.';
+        }
+        systemMessage(room, `💬 ${LANGUAGES[lang]} altyazı bulunamadı. ${hint}`);
+        return;
+      }
+      if (ambiguous) {
+        systemMessage(
+          room,
+          `💬 ${params.episode}. bölüm için ${seasonList(ambiguous)} sezonlarda ${LANGUAGES[lang]} altyazı var; dosya adından hangi sezon ` +
+            'olduğu anlaşılmadı. "🔎 Altyazı bul" ile doğrusunu seçin.'
+        );
         return;
       }
       const sub = await downloadVtt(best, lang);
@@ -259,7 +365,11 @@ function createApp(options = {}) {
       setRoomSubtitle(room, sub, {
         by: 'OpenSubtitles',
         auto: true,
-        note: best.hashMatch ? ' (dosyanızla birebir uyumlu ✓)' : '',
+        note: best.hashMatch
+          ? ' (dosyanızla birebir uyumlu ✓)'
+          : mapped
+            ? ` (${params.episode}. bölüm = ${mapped.season}. sezon ${mapped.episode}. bölüm olarak bulundu)`
+            : '',
       });
     } catch (err) {
       if (room.source === source) systemMessage(room, `⚠️ Otomatik altyazı alınamadı: ${err.message}`);
@@ -560,8 +670,12 @@ function createApp(options = {}) {
         return ack({ error: "Videonun adından arama yapılamadı; film adını yazıp Ara'ya basın." });
       }
       try {
-        const results = await searchSubtitles(params, source.title);
-        ack({ ok: true, query: params.query || '', lang, results: results.slice(0, 30), remaining: os.remaining });
+        const { results, ambiguous, mapped } = await searchSubtitles(params, source.title);
+        let note = '';
+        if (ambiguous) note = `Bu bölüm birden fazla sezonda var (${ambiguous.map((x) => `S${x}`).join(', ')}): doğru sezonu seçin.`;
+        else if (mapped) note = `${params.episode}. bölüm, ${mapped.season}. sezonun ${mapped.episode}. bölümü olarak arandı.`;
+        const shown = displayQuery(mapped ? { ...params, ...mapped } : params);
+        ack({ ok: true, query: shown, lang, results: results.slice(0, 30), remaining: os.remaining, note });
       } catch (err) {
         ack({ error: err.message });
       }

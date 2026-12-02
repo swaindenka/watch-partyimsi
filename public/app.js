@@ -1001,7 +1001,7 @@
       if (!query) $('#subsQuery').value = res.query || '';
       const quota = typeof res.remaining === 'number' ? ` · Bugün kalan indirme hakkı: ${res.remaining}` : '';
       status.textContent = res.results.length
-        ? `${res.results.length} sonuç bulundu${quota}`
+        ? `${res.results.length} sonuç bulundu${res.note ? ` · ${res.note}` : ''}${quota}`
         : `Sonuç bulunamadı. Aramayı sadeleştirmeyi ya da başka bir dil seçmeyi dene.${quota}`;
       renderSubtitleResults(res.results);
     });

@@ -107,7 +107,7 @@ const sockets = [];
 before(async () => {
   fakeUrl = await startFake();
   wp = createApp({
-    subtitles: { apiKey: API_KEY, username: 'ali', password: 'sifre', apiUrl: `${fakeUrl}/api/v1`, defaultLang: 'tr' },
+    subtitles: { apiKey: API_KEY, username: 'ali', password: 'sifre', apiUrl: `${fakeUrl}/api/v1`, defaultLang: 'tr', anilist: false },
   });
   url = `http://127.0.0.1:${(await wp.listen(0, '127.0.0.1')).port}`;
 });
@@ -138,8 +138,11 @@ async function joined(roomId, name, target) {
 // ---------------------------------------------------------------- birim testleri
 
 test('dosya adından arama bilgisi çıkarılır', () => {
-  assert.deepEqual(parseRelease('The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv'), { query: 'The Matrix', year: 1999, season: null, episode: null });
-  assert.deepEqual(parseRelease('Breaking.Bad.S01E02.720p.WEB.mkv'), { query: 'Breaking Bad', year: null, season: 1, episode: 2 });
+  const pick = ({ query, year, season, episode }) => ({ query, year, season, episode });
+  assert.deepEqual(pick(parseRelease('The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv')), { query: 'The Matrix', year: 1999, season: null, episode: null });
+  assert.deepEqual(pick(parseRelease('Breaking.Bad.S01E02.720p.WEB.mkv')), { query: 'Breaking Bad', year: null, season: 1, episode: 2 });
+  assert.equal(parseRelease('Blade.Runner.2049.2017.mkv').query, 'Blade Runner 2049', 'sondaki yıl kullanılır');
+  assert.deepEqual(parseRelease('Spider-Man - No Way Home 2021.mkv').altQueries, [], 'filmde kısaltılmış ad denenmez');
   assert.equal(parseRelease('[YTS.MX] Inception (2010) 1080p.mp4').query, 'Inception');
   assert.equal(parseRelease('Kuru.Otlar.Ustune.2023.TR.Dublaj.WEB-DL.mkv').query, 'Kuru Otlar Ustune');
   assert.equal(parseRelease('Dune Part Two 2024 2160p.mkv').year, 2024);
