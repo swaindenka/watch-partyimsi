@@ -27,7 +27,7 @@
   function loadHls() {
     if (global.Hls) return Promise.resolve(global.Hls);
     if (!hlsPromise) {
-      hlsPromise = loadScript('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js')
+      hlsPromise = loadScript('/vendor/hls.min.js') // kendi sunucumuzdan (dış siteye bağlı değil)
         .then(() => global.Hls)
         .catch((err) => {
           hlsPromise = null;
@@ -264,7 +264,9 @@
       this.supportsRate = true;
       this.ready = false;
       this.cb = cb || {};
-      this.internalSeek = false;
+      // Kendi (senkron) sarmamızın hedefi. Bayrak yerine hedef tutulur: senkron sarması bitmeden kullanıcı da sararsa
+      // tarayıcı tek bir "seeked" verir; o an video hedefte değilse sarma kullanıcınındır ve kaybolmamalı.
+      this.internalSeekTarget = null;
       this.buffering = false;
 
       const v = document.createElement('video');
@@ -278,10 +280,13 @@
       this.subEl.className = 'sub-overlay';
       container.appendChild(this.subEl);
       this.subTimer = setInterval(() => this._renderSubtitle(), 100);
-      // Kişisel ses seviyesi (her yeni videoda sıfırlanmasın)
+      // Kişisel ses seviyesi (her yeni videoda sıfırlanmasın). Harici ses (sunucuda çevrilen) varken bu ayar
+      // o ses kaynağına uygulanır, videonun kendi sesi kapatılır.
       const vol = Number(localStorage.getItem('wp:volume'));
-      if (Number.isFinite(vol) && vol >= 0 && vol <= 1 && localStorage.getItem('wp:volume') !== null) v.volume = vol;
-      v.muted = localStorage.getItem('wp:muted') === '1';
+      this.userVolume = localStorage.getItem('wp:volume') !== null && Number.isFinite(vol) && vol >= 0 && vol <= 1 ? vol : 1;
+      this.userMuted = localStorage.getItem('wp:muted') === '1';
+      this.container = container;
+      this._applyVolume();
 
       this._listeners = [];
       const on = (ev, fn) => {
@@ -296,10 +301,9 @@
       on('play', () => this.cb.onPlay && this.cb.onPlay());
       on('pause', () => this.cb.onPause && this.cb.onPause());
       on('seeked', () => {
-        if (this.internalSeek) {
-          this.internalSeek = false;
-          return;
-        }
+        const internal = this._isInternalPosition();
+        this.internalSeekTarget = null;
+        if (internal) return;
         this.cb.onSeek && this.cb.onSeek();
       });
       on('seeked', () => this._renderSubtitle());
@@ -308,9 +312,16 @@
       on('canplay', () => (this.buffering = false));
       on('error', () => this.cb.onError && this.cb.onError(mediaErrorText(v.error)));
       on('volumechange', () => {
-        localStorage.setItem('wp:volume', String(v.volume));
-        localStorage.setItem('wp:muted', v.muted ? '1' : '0');
+        // Ses tarayıcının kendi arayüzünden değiştiyse (ör. iPhone tam ekranı) tercihe yansıt
+        if (this.extAudio) return;
+        if (v.volume !== this.userVolume || v.muted !== this.userMuted) {
+          this.userVolume = v.volume;
+          this.userMuted = v.muted;
+          this._persistVolume();
+        }
       });
+      // Harici ses videoyu anında takip etsin
+      for (const ev of ['play', 'pause', 'seeking', 'seeked', 'ratechange']) on(ev, () => this._syncExternalAudio());
 
       // iPhone'un kendi tam ekranı ve resim-içinde-resim: bizim altyazı katmanımız orada görünmez,
       // o sırada altyazıyı tarayıcının kendi altyazı sistemiyle gösteririz.
@@ -334,10 +345,16 @@
      * true: ses yok/çözülemiyor, false: ses var, null: bu tarayıcıda anlaşılamıyor.
      */
     audioMissing() {
+      if (this.extAudio) return false; // ses sunucuda çevrilip ayrıca çalınıyor
       const v = this.video;
       if (typeof v.mozHasAudio === 'boolean') return !v.mozHasAudio;
       if (typeof v.webkitAudioDecodedByteCount === 'number') return v.webkitAudioDecodedByteCount === 0;
       return null;
+    }
+
+    /** Video şu an bizim senkron sarmamızın hedefinde mi? (sarma sürerken currentTime hedefi gösterir) */
+    _isInternalPosition() {
+      return this.internalSeekTarget != null && Math.abs(this.video.currentTime - this.internalSeekTarget) < 0.3;
     }
 
     /**
@@ -345,17 +362,138 @@
      * sürüyor mu? Sürerken senkron döngüsü araya girmemeli; yoksa yavaş bağlantıda sarmayı yarıda geri alır.
      */
     userSeekInProgress() {
-      return this.video.seeking && !this.internalSeek;
+      return this.video.seeking && !this._isInternalPosition();
     }
 
     /** Kullanıcının kendi sarması gibi davranır (herkese yayılır). */
     userSeek(t) {
       this.video.currentTime = Math.max(0, t);
     }
-    toggleMute() {
-      this.video.muted = !this.video.muted;
-      return this.video.muted;
+    getVolume() {
+      return this.userVolume;
     }
+    isMuted() {
+      return this.userMuted || this.userVolume === 0;
+    }
+    setVolume(vol) {
+      this.userVolume = Math.min(1, Math.max(0, Number(vol) || 0));
+      this._persistVolume();
+      this._applyVolume();
+    }
+    setMuted(muted) {
+      this.userMuted = Boolean(muted);
+      this._persistVolume();
+      this._applyVolume();
+    }
+    toggleMute() {
+      this.setMuted(!this.userMuted);
+      return this.userMuted;
+    }
+    _persistVolume() {
+      localStorage.setItem('wp:volume', String(this.userVolume));
+      localStorage.setItem('wp:muted', this.userMuted ? '1' : '0');
+    }
+    _applyVolume() {
+      const target = this.extAudio || this.video;
+      target.volume = this.userVolume;
+      target.muted = this.userMuted;
+      if (this.extAudio) this.video.muted = true; // videonun kendi sesi (tarayıcı çalamıyordu) kapalı
+    }
+
+    // ------------------------------------------------------------ sunucuda çevrilen ses
+
+    /**
+     * Sunucuda AAC'ye çevrilen sesi (parça parça HLS) videoya kilitli çalar.
+     * @param {{state: string, url: string, readySec: number}|null} info
+     */
+    setExternalAudio(info) {
+      const usable = info && info.url && (info.state === 'ready' || (info.state === 'working' && info.readySec > 0));
+      this.extInfo = usable ? info : null;
+      if (!usable) return this._detachExternalAudio();
+      if (this.extAudio && this.extUrl === info.url) return; // aynı ses: sadece ilerleme güncellendi
+      this._detachExternalAudio();
+      const a = document.createElement('audio');
+      a.preload = 'auto';
+      this.extAudio = a;
+      this.extUrl = info.url;
+      this._applyVolume();
+      const start = this.video.currentTime || 0;
+      const native = () => {
+        if (this.extAudio === a && a.canPlayType('application/vnd.apple.mpegurl')) a.src = info.url;
+      };
+      // Önce hls.js: Chrome'un yeni yerleşik HLS desteği büyüyen (event) listeyi canlı yayın gibi ele alıp sondan
+      // başlıyor ve sarmayı takip etmiyor. Tarayıcının kendi oynatıcısı sadece hls.js çalışmazsa (eski iPhone).
+      loadHls()
+        .then((Hls) => {
+          if (this.extAudio !== a) return;
+          if (!Hls.isSupported()) return native();
+          const hls = new Hls({ startPosition: start, maxBufferLength: 30, enableWorker: true });
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            if (!data || !data.fatal) return;
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+            else setTimeout(() => this.extHls === hls && hls.startLoad(), 2000); // ağ hatası: tekrar dene
+          });
+          hls.loadSource(info.url);
+          hls.attachMedia(a);
+          this.extHls = hls;
+        })
+        .catch(native);
+      this.extTimer = setInterval(() => this._syncExternalAudio(), 200);
+    }
+
+    hasExternalAudio() {
+      return Boolean(this.extAudio);
+    }
+    /** Video, sesi henüz çevrilmemiş bir yerde mi? (o kısım sessiz oynar) */
+    externalAudioAhead() {
+      return Boolean(this.extAudio && this.extAhead);
+    }
+
+    _syncExternalAudio() {
+      const a = this.extAudio;
+      const v = this.video;
+      if (!a || !this.extInfo) return;
+      const t = v.currentTime;
+      // Çeviri sürerken son ~8 sn'yi hazır sayma: tarayıcı yayın listesini ~6 sn'de bir yeniliyor, sınırda ses takılır.
+      // Küçük tampon payı (2 sn) sınırda sesin açılıp kapanmasını önler.
+      const ready = this.extInfo.state === 'ready' ? Infinity : (this.extInfo.readySec || 0) - 8;
+      this.extAhead = this.extAhead ? t > ready - 2 : t > ready;
+      if (v.paused || v.seeking || this.extAhead) {
+        if (!a.paused) a.pause();
+        if (!this.extAhead && a.readyState >= 1 && Math.abs(a.currentTime - t) > 0.05) a.currentTime = t; // hazır beklesin
+        return;
+      }
+      if (a.readyState < 1) return; // henüz yüklenmedi
+      const d = a.currentTime - t; // + : ses önde
+      if (Math.abs(d) > 0.25) {
+        a.currentTime = t;
+        a.playbackRate = v.playbackRate;
+      } else if (Math.abs(d) > 0.02) {
+        // küçük farkı hızla kapat (perde korunur, duyulmaz)
+        a.playbackRate = v.playbackRate * Math.min(1.08, Math.max(0.92, 1 - d * 1.5));
+      } else if (a.playbackRate !== v.playbackRate) {
+        a.playbackRate = v.playbackRate;
+      }
+      if (a.paused) a.play().catch(() => {});
+    }
+
+    _detachExternalAudio() {
+      clearInterval(this.extTimer);
+      this.extTimer = null;
+      if (this.extHls) this.extHls.destroy();
+      this.extHls = null;
+      const a = this.extAudio;
+      this.extAudio = null;
+      this.extUrl = null;
+      this.extAhead = false;
+      if (a) {
+        a.pause();
+        a.removeAttribute('src');
+        a.load();
+      }
+      if (this.video) this._applyVolume();
+    }
+
     /** Oynatma konumundan sonra ne kadarının indirildiği (saniye) — zaman çubuğunda gösterilir. */
     bufferedEnd() {
       const v = this.video;
@@ -373,10 +511,22 @@
         v.src = this.objectUrl;
         return;
       }
-      if (isHlsUrl(src.url) && !v.canPlayType('application/vnd.apple.mpegurl')) {
-        const Hls = await loadHls();
+      if (isHlsUrl(src.url)) {
+        // Önce hls.js (her tarayıcıda aynı davranış); desteklenmiyorsa tarayıcının kendi HLS desteği (iPhone)
+        let Hls = null;
+        try {
+          Hls = await loadHls();
+        } catch {
+          /* yüklenemedi */
+        }
         if (this.destroyed) return;
-        if (!Hls.isSupported()) throw new Error('Bu tarayıcı HLS (.m3u8) oynatmayı desteklemiyor.');
+        if (!Hls || !Hls.isSupported()) {
+          if (v.canPlayType('application/vnd.apple.mpegurl')) {
+            v.src = src.url;
+            return;
+          }
+          throw new Error('Bu tarayıcı HLS (.m3u8) oynatmayı desteklemiyor.');
+        }
         this.hls = new Hls({ enableWorker: true });
         this.hls.on(Hls.Events.ERROR, (_, data) => {
           if (data && data.fatal) this.cb.onError && this.cb.onError('HLS yayını yüklenemedi.');
@@ -395,7 +545,7 @@
       this.video.pause();
     }
     seek(t) {
-      this.internalSeek = true;
+      this.internalSeekTarget = t;
       this.video.currentTime = t;
     }
     getTime() {
@@ -409,7 +559,11 @@
       return this.video.paused;
     }
     isBuffering() {
-      return this.buffering || this.video.seeking || this.video.readyState < 3;
+      const v = this.video;
+      if (this.buffering || v.seeking || v.readyState < 3) return true;
+      // Harici sesin hazır olması gereken kısımda ses henüz yüklenmediyse (ör. ağ yavaş) o da bekleme sayılır
+      const a = this.extAudio;
+      return Boolean(a && !this.extAhead && !v.paused && a.readyState < 3);
     }
     setRate(r) {
       if (Math.abs(this.video.playbackRate - r) > 0.001) this.video.playbackRate = r;
@@ -526,6 +680,7 @@
 
     destroy() {
       this.destroyed = true;
+      this._detachExternalAudio();
       clearInterval(this.subTimer);
       this.subEl.remove();
       for (const [ev, fn] of this._listeners) this.video.removeEventListener(ev, fn);

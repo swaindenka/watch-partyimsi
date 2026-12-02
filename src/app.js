@@ -21,6 +21,7 @@ const {
   allowRate,
 } = require('./rooms');
 const { OpenSubtitlesClient } = require('./opensubtitles');
+const { createAudioFixer } = require('./audiofix');
 const { LANGUAGES, normalizeLang, decodeSubtitle, toVtt, parseRelease, isUsefulQuery, rankResults } = require('./subtitles');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -32,6 +33,8 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
  * @param {number} [options.emptyRoomTtlMs] Boşalan odanın silinmeden önce bekleyeceği süre.
  * @param {object} [options.subtitles]      OpenSubtitles ayarları: { apiKey, username, password, apiUrl, userAgent, defaultLang }
  *                                          apiKey yoksa otomatik altyazı kapalıdır.
+ * @param {object} [options.audioFix]       Ses düzeltici (AC3/E-AC3/DTS → AAC) ayarları: { ffmpegPath, allowPrivate, maxRunning, readrate }
+ *                                          Verilmezse ya da ffmpeg bulunamazsa kapalıdır.
  */
 function createApp(options = {}) {
   const opts = {
@@ -43,6 +46,25 @@ function createApp(options = {}) {
   const subOpts = opts.subtitles || {};
   const defaultLang = normalizeLang(subOpts.defaultLang, 'tr');
   const os = subOpts.apiKey ? new OpenSubtitlesClient(subOpts) : null;
+
+  // ------------------------------------------------------------ ses düzeltici
+  let audioFixReady = false;
+  const audioFixer = opts.audioFix
+    ? createAudioFixer({
+        ...opts.audioFix,
+        onUpdate: (job, info) => {
+          for (const room of rooms.values()) {
+            if (!room.source || !room.source.audio || room.source.audio.key !== job.key) continue;
+            const prev = room.source.audio.state;
+            room.source.audio = info;
+            io.to(room.id).emit('audiofix', { sourceId: room.source.id, audio: info });
+            if (prev !== 'ready' && info.state === 'ready') systemMessage(room, '✅ Ses tamamen hazır; filmin her yerine sesli atlanabilir.');
+            if (prev !== 'failed' && info.state === 'failed') systemMessage(room, `⚠️ Ses çevrilemedi: ${info.error}`);
+          }
+        },
+      })
+    : null;
+  const audioFixCheck = audioFixer ? audioFixer.check().then((v) => (audioFixReady = Boolean(v))) : Promise.resolve(false);
 
   const app = express();
   const server = http.createServer(app);
@@ -66,6 +88,9 @@ function createApp(options = {}) {
       rooms: rooms.size,
       users,
       // Teşhis: otomatik altyazı açık mı, hesapla mı, son hata ne? (gizli bilgi içermez)
+      audioFix: audioFixer
+        ? { enabled: audioFixReady, ffmpeg: audioFixer.version, jobs: audioFixer.jobs.size }
+        : { enabled: false },
       opensubtitles: os
         ? {
             enabled: true,
@@ -78,6 +103,20 @@ function createApp(options = {}) {
     });
   });
   app.use(express.static(PUBLIC_DIR));
+  // Parça parça yayın oynatıcısı (hls.js): dış bir siteye bağlı kalmamak için kendi sunucumuzdan
+  app.get('/vendor/hls.min.js', (req, res) => res.sendFile(require.resolve('hls.js/dist/hls.min.js')));
+  // Sunucuda çevrilen sesler (oynatma listesi sürekli güncellendiği için önbelleğe alınmaz)
+  if (audioFixer) {
+    app.use(
+      '/ses',
+      express.static(audioFixer.baseDir, {
+        setHeaders: (res, file) => {
+          if (file.endsWith('.m3u8')) res.setHeader('Cache-Control', 'no-cache');
+          else res.setHeader('Cache-Control', 'public, max-age=3600');
+        },
+      })
+    );
+  }
   // Davet linkleri: /r/<oda-kodu> -> aynı tek sayfalık uygulama
   app.get('/r/:roomId', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
 
@@ -222,6 +261,35 @@ function createApp(options = {}) {
     } catch (err) {
       if (room.source === source) systemMessage(room, `⚠️ Otomatik altyazı alınamadı: ${err.message}`);
     }
+  }
+
+  /** Link açılınca: ses tarayıcıda çalmayacak bir biçimdeyse (AC3/E-AC3/DTS…) sunucuda çevirmeye başla. */
+  async function checkAudio(room, source) {
+    if (!audioFixer || !audioFixReady || source.type !== 'url') return;
+    const stillHere = () => room.source === source && rooms.get(room.id) === room;
+    source.audio = { state: 'probing' };
+    io.to(room.id).emit('audiofix', { sourceId: source.id, audio: source.audio });
+    try {
+      const info = await audioFixer.probe(source.url);
+      if (!stillHere()) return;
+      if (!info.needsFix) {
+        source.audio = { state: 'ok', codec: info.stream ? info.stream.codec : null };
+      } else {
+        const job = audioFixer.ensureJob(source.url, info);
+        source.audio = audioFixer.publicInfo(job);
+        if (job.state !== 'ready') {
+          systemMessage(
+            room,
+            `🔊 Bu videonun sesi (${info.stream.codec.toUpperCase()}) tarayıcılarda çalmıyor; sunucu sesi çeviriyor. ` +
+              'Film hemen başlayabilir.'
+          );
+        }
+      }
+    } catch (err) {
+      if (!stillHere()) return;
+      source.audio = { state: 'failed', error: err.message };
+    }
+    io.to(room.id).emit('audiofix', { sourceId: source.id, audio: source.audio });
   }
 
   function subtitleGuard(c) {
@@ -372,6 +440,7 @@ function createApp(options = {}) {
       systemMessage(room, `🎬 ${user.name} yeni video açtı: ${source.title}`);
       ack({ ok: true, source });
       if (os && source.type !== 'youtube') autoFetchSubtitle(room, source);
+      checkAudio(room, source);
     });
 
     for (const action of ['play', 'pause', 'seek']) {
@@ -595,6 +664,7 @@ function createApp(options = {}) {
       }
       const snapshot = room.snapshot();
       socket.to(room.id).emit('restored', snapshot);
+      checkAudio(room, source);
       systemMessage(room, `♻️ Sunucu yeniden başlamıştı; oda ${user.name} sayesinde kaldığı yerden geri yüklendi.`);
       ack({ ok: true, room: snapshot });
     });
@@ -641,10 +711,13 @@ function createApp(options = {}) {
     io,
     rooms,
     opensubtitles: os,
+    audioFixer,
+    ready: audioFixCheck, // ffmpeg kontrolü bitince çözülür
     listen(port, host) {
       return new Promise((resolve) => server.listen(port, host, () => resolve(server.address())));
     },
     close() {
+      if (audioFixer) audioFixer.shutdown();
       for (const r of rooms.values()) {
         clearTimeout(r.hostGraceTimer);
         clearTimeout(r.cleanupTimer);

@@ -288,6 +288,15 @@
     else toast(`💬 ${by} altyazı ekledi`);
   });
 
+  // Sunucuda ses çevirme durumu (AC3/E-AC3/DTS sesli linkler)
+  socket.on('audiofix', ({ sourceId, audio }) => {
+    if (!state.source || state.source.id !== sourceId) return;
+    const prev = state.source.audio && state.source.audio.state;
+    state.source.audio = audio;
+    applyExternalAudio();
+    if (audio.state === 'ready' && prev && prev !== 'ready') toast('🔊 Ses tamamen hazır.', 3000);
+  });
+
   socket.on('subtitleSync', ({ subtitleId, sync, by, byId }) => {
     if (!state.subtitle || state.subtitle.id !== subtitleId) return;
     state.subtitle.sync = sync;
@@ -476,6 +485,7 @@
       onReady: () => {
         if (state.player !== player) return;
         applySubtitleToPlayer();
+        applyExternalAudio();
         reconcile(true);
         offerResume();
       },
@@ -810,6 +820,50 @@
     let h = 0;
     for (const ch of id || '') h = (h * 31 + ch.charCodeAt(0)) % 360;
     return `hsl(${h} 55% 45%)`;
+  }
+
+  /** Sunucuda çevrilen sesi (varsa) oynatıcıya bağla. */
+  function applyExternalAudio() {
+    const p = state.player;
+    if (!p || p.kind !== 'html5' || !p.ready || !p.setExternalAudio) return;
+    const a = state.source && state.source.type === 'url' ? state.source.audio : null;
+    p.setExternalAudio(a || null);
+    if (p.hasExternalAudio()) {
+      state.audioWarned = false; // ses artık çalıyor
+      $('#audioWarn').hidden = true;
+    }
+  }
+
+  let aheadNoticeShown = false;
+  function renderAudioInfo(p) {
+    const el = $('#audioInfo');
+    const a = state.source && state.source.type === 'url' ? state.source.audio : null;
+    let text = '';
+    let cls = 'muted';
+    const pct = a && a.progress != null ? Math.floor(a.progress * 100) : 0;
+    const ahead = Boolean(p && p.externalAudioAhead && p.externalAudioAhead());
+    if (a) {
+      if (a.state === 'probing') text = '🔊 ses kontrol ediliyor…';
+      else if (a.state === 'queued') text = '🔊 ses çevirme sırada…';
+      else if (a.state === 'working' && ahead) {
+        text = `🔇 bu kısmın sesi hazırlanıyor (%${pct} hazır)`;
+        cls = 'warn';
+      } else if (a.state === 'working') text = `🔊 ses sunucuda çevriliyor: %${pct}`;
+      else if (a.state === 'ready') text = `🔊 ses düzeltildi (${String(a.codec || '').toUpperCase()} → AAC)`;
+      else if (a.state === 'failed') {
+        text = '🔇 ses çevrilemedi';
+        cls = 'bad';
+      }
+    }
+    el.textContent = text;
+    el.className = cls;
+    // Sesi hazır olmayan bir yere atlanınca bir kez açıkla
+    if (ahead && !aheadNoticeShown) {
+      aheadNoticeShown = true;
+      toast(`🔇 Bu kısmın sesi henüz hazır değil (%${pct} çevrildi). Sunucu ilerledikçe ses kendiliğinden gelecek.`, 7000);
+    } else if (!ahead) {
+      aheadNoticeShown = false;
+    }
   }
 
   function renderNowPlaying() {
@@ -1196,6 +1250,9 @@
   function checkAudio() {
     const p = state.player;
     if (!p || p.kind !== 'html5' || p.audioChecked || !p.ready || p.isPaused() || p.isBuffering()) return;
+    // Sunucu bu videonun sesini kontrol ediyor/çeviriyorsa erken uyarı verme
+    const a = state.source && state.source.audio;
+    if (p.hasExternalAudio() || (a && ['probing', 'queued', 'working', 'ready'].includes(a.state))) return;
     p.playedFor = (p.playedFor || 0) + 0.5;
     if (p.playedFor < 3) return;
     p.audioChecked = true;
@@ -1428,8 +1485,9 @@
     $('#seekPlayed').style.width = `${pct}%`;
     $('#seekThumb').style.left = `${pct}%`;
     $('#seekBuffered').style.width = dur ? `${Math.min(100, (p.bufferedEnd() / dur) * 100)}%` : '0';
-    setIcon($('#cMute'), v.muted || v.volume === 0 ? 'muted' : 'volume');
-    if (document.activeElement !== $('#cVol')) $('#cVol').value = String(v.muted ? 0 : v.volume);
+    setIcon($('#cMute'), p.isMuted() ? 'muted' : 'volume');
+    if (document.activeElement !== $('#cVol')) $('#cVol').value = String(p.isMuted() ? 0 : p.getVolume());
+    renderAudioInfo(p);
     $('#cSubs').hidden = !state.subtitle;
     $('#cSubs').classList.toggle('on', Boolean(state.subtitle) && !state.subtitleHidden);
     const fs = isFullscreen();
@@ -1514,14 +1572,15 @@
     const p = html5Player();
     if (!p) return;
     p.toggleMute();
-    if (!p.video.muted && p.video.volume === 0) p.video.volume = 0.5;
+    if (!p.isMuted() && p.getVolume() === 0) p.setVolume(0.5);
     updateControls();
   });
   $('#cVol').addEventListener('input', (e) => {
     const p = html5Player();
     if (!p) return;
-    p.video.volume = Number(e.target.value);
-    p.video.muted = p.video.volume === 0;
+    const vol = Number(e.target.value);
+    p.setVolume(vol);
+    p.setMuted(vol === 0);
     updateControls();
   });
   $('#cSubs').addEventListener('click', () => $('#subToggleBtn').click());

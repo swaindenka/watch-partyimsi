@@ -40,6 +40,9 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
   (en fazla 20 sn beklenir, sonra onsuz devam edilir). ⚙️ Ayarlar'dan kapatılabilir.
 - **Sunucu yeniden başlarsa film kaldığı yerden sürer:** Render uyuyup uyanırsa ya da yeni sürüm yüklenirse,
   izleyenlerin tarayıcısı odayı (video, konum, altyazı ve zamanlaması) otomatik geri kurar; oynatıcı yeniden yüklenmez.
+- **🔊 Ses düzeltici:** Film dosyalarındaki AC3 / E-AC3 (DDP5.1) / DTS / TrueHD ses Chrome ve Firefox'ta çalmaz,
+  video sessiz oynar. Link ile açılan videolarda sunucu bunu fark edip **sesi AAC'ye çevirir** ve videoya kilitli
+  çaldırır; film beklemeden başlar. ([Ayrıntılar](#videonun-sesi-çıkmıyorsa))
 - **"Ses çalınamıyor" uyarısı:** Video sessiz oynuyorsa (MKV'lerdeki AC3/DTS ses tarayıcıda çalmaz) nedenini ve
   çözümünü söyler.
 - **Kaldığın yerden devam:** Bir filmi/bölümü yeniden açınca "Kaldığın yer: 34:12 — devam et" önerilir.
@@ -109,6 +112,35 @@ Diğer ayrıntılar:
 - OpenSubtitles'ın **günlük indirme sınırı** vardır (hesap türüne göre değişir; ücretsiz hesapta düşüktür).
   Kalan hak arama penceresinde gösterilir. Aynı altyazıyı tekrar seçmek hak harcamaz (sunucu yeniden başlayana kadar).
 
+## Videonun sesi çıkmıyorsa
+
+Film dosyalarında (özellikle MKV) ses çoğunlukla **AC3, E-AC3 ("DDP5.1"), DTS ya da TrueHD** biçimindedir;
+Chrome ve Firefox bunları çalamaz, görüntü gelir ama ses gelmez.
+
+**Link ile açılan videolarda bu otomatik çözülür:**
+
+1. Video açılınca sunucu dosyanın sadece başını okuyup ses biçimine bakar (sohbette "🔊 Bu videonun sesi (EAC3)
+   tarayıcılarda çalmıyor; sunucu sesi çeviriyor" yazar).
+2. Sunucu **sadece sesi** AAC'ye çevirir (görüntüye dokunmaz, görüntü yine doğrudan linkten gelir) ve parça parça
+   yayınlar. Film beklemeden başlar; çevrilen ses videoya kilitli çalar (ölçülen dudak senkronu ~10-50 ms).
+3. Durum satırında ilerleme görünür: `🔊 ses sunucuda çevriliyor: %37` → `🔊 ses düzeltildi (EAC3 → AAC)`.
+4. Henüz çevrilmemiş bir yere atlanırsa o kısım **sessiz** oynar ve "🔇 bu kısmın sesi hazırlanıyor" yazar;
+   oda durmaz, çeviri yetişince ses kendiliğinden gelir.
+
+Bilinmesi gerekenler:
+
+- **Hız:** Çeviri gerçek zamanın ~50 katı hızında yapılabiliyor (tam bir işlemci çekirdeğiyle). Render'ın
+  ücretsiz planında işlemcinin onda biri olduğu için ~5 katı: film baştan izlenirken hep önde gider, ama ilk
+  dakikalarda filmin çok ilerisine atlanırsa o kısmın sesi birkaç dakika gecikebilir. Aynı film ikinci kez
+  açılınca yeniden çevrilmez (sunucu yeniden başlayana kadar).
+- **ffmpeg:** `npm install` ile `ffmpeg-static` paketi ffmpeg'i otomatik getirir. Açılışta
+  `🔊 Ses düzeltici açık (ffmpeg …)` yazmalı; `/healthz` adresinde `audioFix.enabled` görünür.
+  Kapatmak için `AUDIOFIX=0`; başka bir ffmpeg kullanmak için `FFMPEG_PATH=/yol/ffmpeg`.
+- **Güvenlik:** Sunucu linki kendisi açtığı için özel/iç ağ adreslerine giden linkler (ör. `192.168.x.x`,
+  `localhost`) reddedilir; ffmpeg'e sadece http/https açıktır.
+- **Yerel dosyalarda** henüz otomatik değil (dosya sunucuya gitmediği için). Şimdilik sesi aşağıdaki ffmpeg
+  komutuyla bir kez çevirin; tarayıcıda çevirme yol haritasında.
+
 ## Altyazı konuşmayla uyuşmuyorsa
 
 Altyazı başka bir sürüm (farklı açılış/logo, farklı kare hızı) için hazırlanmışsa kayar. **⏱ Zamanlama** düğmesi
@@ -169,7 +201,8 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
 **Format ipuçları:**
 
 - En sorunsuz format: **MP4 (H.264 video + AAC ses)**.
-- `.mkv` dosyalarında ses genelde AC3/DTS olur ve tarayıcıda **sessiz** oynar. Sesi AAC'ye çevirmek
+- `.mkv` dosyalarında ses genelde AC3/DTS olur ve tarayıcıda **sessiz** oynar. **Link** ile açılanlarda sunucu bunu
+  otomatik düzeltir ([yukarıda](#videonun-sesi-çıkmıyorsa)). **Yerel dosyalarda** sesi AAC'ye çevirmek
   (görüntüye dokunmadan, birkaç dakika sürer):
 
   ```bash
@@ -211,6 +244,7 @@ src/app.js         Express + Socket.IO: oda olayları, yetki, sahiplik devri
 src/rooms.js       Oda modeli ve girdi doğrulama
 src/opensubtitles.js  OpenSubtitles REST API istemcisi (giriş, arama, indirme, önbellek)
 src/subtitles.js   Dosya adı ayrıştırma, altyazı kodlaması/biçimi, en uygun altyazıyı sıralama
+src/audiofix.js    Ses düzeltici: ses biçimini algılama, ffmpeg ile AAC'ye çevirme (parça parça HLS), güvenlik
 public/index.html  Arayüz
 public/app.js      Senkronizasyon, sohbet, oda yönetimi
 public/player.js   Oynatıcı adaptörleri (HTML5 video, HLS, YouTube), altyazı çevirici
@@ -227,5 +261,6 @@ npm test
 
 - 🎙️ Sesli / görüntülü sohbet (WebRTC) — şimdilik yanında Discord açmak en pratiği
 - 📺 Oynatma listesi: bölüm bitince sıradakine otomatik geçme
+- 🔊 Yerel dosyalarda da sesi tarayıcıda (ffmpeg.wasm) otomatik çevirme
 - 🔐 Şifreli odalar
 - 🗄️ Redis ile kalıcı odalar ve birden fazla sunucu

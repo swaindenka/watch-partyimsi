@@ -11,6 +11,18 @@ if (typeof process.loadEnvFile === 'function') {
   }
 }
 
+/** ffmpeg: önce FFMPEG_PATH, sonra npm ile gelen ffmpeg-static, en son sistemdeki ffmpeg. */
+function findFfmpeg() {
+  if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
+  try {
+    const p = require('ffmpeg-static');
+    if (p && require('node:fs').existsSync(p)) return p;
+  } catch {
+    /* isteğe bağlı paket kurulmamış */
+  }
+  return 'ffmpeg';
+}
+
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 
@@ -23,6 +35,17 @@ const watchParty = createApp({
     userAgent: process.env.OPENSUBTITLES_USER_AGENT,
     defaultLang: process.env.SUBTITLE_LANGUAGE || 'tr',
   },
+  // AC3/E-AC3/DTS sesli videolarda sesi AAC'ye çevirir (AUDIOFIX=0 ile kapatılır)
+  audioFix:
+    process.env.AUDIOFIX === '0'
+      ? null
+      : {
+          ffmpegPath: findFfmpeg(),
+          maxRunning: Number(process.env.AUDIOFIX_MAX_RUNNING) || 1,
+          // Sadece geliştirme/test: yerel ağ adreslerine izin ver, yavaş sunucu taklidi
+          allowPrivate: process.env.AUDIOFIX_ALLOW_PRIVATE === '1',
+          readrate: Number(process.env.AUDIOFIX_READRATE) || 0,
+        },
 });
 
 watchParty.listen(PORT, HOST).then(() => {
@@ -38,6 +61,10 @@ watchParty.listen(PORT, HOST).then(() => {
   } else {
     console.log('💬 OpenSubtitles kapalı (OPENSUBTITLES_API_KEY tanımlı değil). Elle altyazı yükleme çalışır.');
   }
+  watchParty.ready.then((ok) => {
+    if (ok) console.log(`🔊 Ses düzeltici açık (ffmpeg ${watchParty.audioFixer.version}): AC3/E-AC3/DTS sesli linkler çevrilecek`);
+    else if (watchParty.audioFixer) console.log('🔇 Ses düzeltici kapalı: ffmpeg bulunamadı');
+  });
 });
 
 function shutdown() {
