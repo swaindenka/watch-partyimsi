@@ -535,18 +535,26 @@
     const pb = state.pb;
     if (!p || !p.ready || !pb) return;
     const target = expectedTime();
-    const drift = p.getTime() - target; // + : öndeyiz, - : gerideyiz
+    // + : öndeyiz, - : gerideyiz. Doğru saniyeye atladığımızda fark sıfırlanır; atlamadan önceki büyük değeri
+    // göstermeyiz/bildirmeyiz (yoksa her sarmadan sonra listede kısa süre "30 sn geride" görünür).
+    let drift = p.getTime() - target;
 
     if (!pb.playing) {
       if (!p.isPaused()) p.pause();
       p.setRate(1);
-      if (Math.abs(drift) > 0.25) p.seek(target);
+      if (Math.abs(drift) > 0.25) {
+        p.seek(target);
+        drift = 0;
+      }
       renderSync(drift);
       return;
     }
 
     if (p.isPaused()) {
-      if (Math.abs(drift) > 0.3) p.seek(target);
+      if (Math.abs(drift) > 0.3) {
+        p.seek(target);
+        drift = 0;
+      }
       tryPlay();
       renderSync(drift);
       return;
@@ -560,6 +568,7 @@
         state.lastHardSeek = now;
         p.setRate(1);
         p.seek(target);
+        drift = 0;
       }
     } else if (p.supportsRate && Math.abs(drift) > RATE_DRIFT) {
       // Geride kaldıkça en fazla %10 hızlı oynat (önde isek yavaşla); kayma azaldıkça normale döner
