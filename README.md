@@ -25,7 +25,11 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **⏱ Altyazı zamanlaması:** Altyazı konuşmayla uyuşmuyorsa ±0.5 / ±5 sn düğmeleriyle ya da "duyduğun repliği seç"
   ile herkes için düzelt; ilerledikçe kayıyorsa (FPS farkı) o da otomatik düzeltilir.
   ([Nasıl?](#altyazı-konuşmayla-uyuşmuyorsa))
-- **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür.
+- **Kendi oynatıcı kontrollerimiz:** Her tarayıcıda (Firefox dahil) aynı görünen kontrol çubuğu: oynat/durdur,
+  ±10 sn, sürüklenebilir zaman çubuğu (üzerine gelince saat, indirilen kısım), ses, altyazı (CC), tam ekran.
+  Fare durunca gizlenir; videoya tıklamak oynatır/durdurur, çift tıklamak tam ekran yapar. Altyazı kontrol
+  çubuğunun altında kalmaz. (YouTube videolarında YouTube'un kendi kontrolleri kullanılır.)
+- **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür; tam ekrandayken <kbd>Enter</kbd> ile yazılır.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.
 - **İzleyen durumu:** Listede herkesin durumu görünür: ✓ hazır, ⏳ yükleniyor, 🐢 takılıyor / geride,
@@ -39,7 +43,7 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **Kaldığın yerden devam:** Bir filmi/bölümü yeniden açınca "Kaldığın yer: 34:12 — devam et" önerilir.
 - **Kişisel ayarlar (⚙️):** Altyazı boyutu, ses seviyesi hatırlanır, klavye kısayolları
   (<kbd>Boşluk</kbd>/<kbd>K</kbd> oynat-durdur, <kbd>←</kbd><kbd>→</kbd> 10 sn, <kbd>F</kbd> tam ekran,
-  <kbd>M</kbd> ses, <kbd>C</kbd> altyazı).
+  <kbd>M</kbd> ses, <kbd>C</kbd> altyazı, tam ekranda <kbd>Enter</kbd> sohbet).
 
 ## Hızlı başlangıç
 
@@ -221,6 +225,5 @@ npm test
 
 - 🎙️ Sesli / görüntülü sohbet (WebRTC) — şimdilik yanında Discord açmak en pratiği
 - 📺 Oynatma listesi: bölüm bitince sıradakine otomatik geçme
-- 💬 Tam ekrandayken sohbete yazabilme
 - 🔐 Şifreli odalar
 - 🗄️ Redis ile kalıcı odalar ve birden fazla sunucu

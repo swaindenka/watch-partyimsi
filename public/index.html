@@ -109,7 +109,37 @@
             </div>
             <div id="floaters" class="floaters" aria-hidden="true"></div>
             <div id="toasts" class="toasts" aria-live="polite"></div>
-            <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)">⛶</button>
+            <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)" hidden>⛶</button>
+
+            <div id="spinner" class="spinner" hidden></div>
+
+            <!-- Kendi oynatıcı kontrollerimiz (YouTube'da YouTube'un kendi kontrolleri kullanılır) -->
+            <div id="controls" class="controls" hidden>
+              <div id="seekBar" class="seek" role="slider" aria-label="Zaman çubuğu">
+                <div id="seekBuffered" class="seek-buffered"></div>
+                <div id="seekPlayed" class="seek-played"></div>
+                <div id="seekThumb" class="seek-thumb"></div>
+                <div id="seekTip" class="seek-tip" hidden>0:00</div>
+              </div>
+              <div class="ctrl-row">
+                <button type="button" id="cPlay" class="cbtn" title="Oynat (K)"></button>
+                <button type="button" id="cBack" class="cbtn" title="10 sn geri (←)"></button>
+                <button type="button" id="cFwd" class="cbtn" title="10 sn ileri (→)"></button>
+                <div class="vol">
+                  <button type="button" id="cMute" class="cbtn" title="Sesi kapat / aç (M)"></button>
+                  <input type="range" id="cVol" min="0" max="1" step="0.05" aria-label="Ses seviyesi" />
+                </div>
+                <span id="cTime" class="ctime">0:00 / 0:00</span>
+                <span class="cspacer"></span>
+                <button type="button" id="cChat" class="cbtn" title="Sohbete yaz (Enter)" hidden></button>
+                <button type="button" id="cSubs" class="cbtn" title="Altyazıyı gizle / göster (C)" hidden></button>
+                <button type="button" id="cFull" class="cbtn" title="Tam ekran (F)"></button>
+              </div>
+            </div>
+
+            <form id="fsChat" class="fs-chat" hidden>
+              <input id="fsChatInput" placeholder="Mesaj yaz, Enter ile gönder (Esc: kapat)" maxlength="500" autocomplete="off" />
+            </form>
           </div>
 
           <div class="sourcebar" id="sourceBar">
@@ -219,6 +249,8 @@
           <li><kbd>Boşluk</kbd> / <kbd>K</kbd> oynat / durdur</li>
           <li><kbd>←</kbd> <kbd>→</kbd> 10 sn geri / ileri</li>
           <li><kbd>F</kbd> tam ekran · <kbd>M</kbd> sesi kapat/aç · <kbd>C</kbd> altyazıyı gizle/göster</li>
+          <li><kbd>Enter</kbd> tam ekrandayken sohbete yaz</li>
+          <li>Videoya tıkla: oynat/durdur · çift tıkla: tam ekran</li>
         </ul>
       </div>
     </dialog>

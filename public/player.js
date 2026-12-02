@@ -162,6 +162,59 @@
     return cues.sort((a, b) => a.start - b.start);
   }
 
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' };
+  function decodeEntities(s) {
+    return s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e) => {
+      if (e[0] === '#') {
+        const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+      }
+      return ENTITIES[e.toLowerCase()] ?? m;
+    });
+  }
+
+  /**
+   * Bir altyazı satırını güvenli DOM'a çevirir: sadece <i>, <b>, <u> korunur, diğer etiketler
+   * (<font>, <c.renk>, <v Ad>, {\an8} vb.) atılır. Metin her zaman textContent olarak eklenir.
+   */
+  function renderCueText(text) {
+    const line = document.createElement('div');
+    line.className = 'sub-cue';
+    const box = document.createElement('span');
+    line.append(box);
+    const stack = [box];
+    const clean = String(text).replace(/\{\\[^}]*\}/g, '');
+    const re = /<\s*(\/)?\s*([a-zA-Z]+)[^>]*>|([^<]+)|(<)/g;
+    let m;
+    while ((m = re.exec(clean))) {
+      const parent = stack[stack.length - 1];
+      if (m[3] !== undefined || m[4] !== undefined) {
+        decodeEntities(m[3] ?? m[4])
+          .split('\n')
+          .forEach((part, i) => {
+            if (i) parent.append(document.createElement('br'));
+            if (part) parent.append(document.createTextNode(part));
+          });
+        continue;
+      }
+      const tag = m[2].toLowerCase();
+      if (tag !== 'i' && tag !== 'b' && tag !== 'u') continue;
+      if (m[1]) {
+        for (let i = stack.length - 1; i > 0; i--) {
+          if (stack[i].tagName.toLowerCase() === tag) {
+            stack.length = i;
+            break;
+          }
+        }
+      } else {
+        const el = document.createElement(tag);
+        parent.append(el);
+        stack.push(el);
+      }
+    }
+    return line;
+  }
+
   // Altyazı başka kare hızı (FPS) için yapılmışsa görülen oranlar: video_zamanı = altyazı_zamanı * oran
   const NTSC = 24000 / 1001; // 23.976
   const FPS_RATIOS = [
@@ -210,14 +263,16 @@
       this.buffering = false;
 
       const v = document.createElement('video');
-      v.controls = true;
+      v.controls = false; // kontrolleri kendimiz çiziyoruz (her tarayıcıda aynı, tam ekranda sohbet görünür)
       v.playsInline = true;
       v.preload = 'auto';
-      // Tam ekranı kendi düğmemizle sarmalayıcıya uyguluyoruz (sohbet balonları görünsün diye).
-      v.setAttribute('controlsList', 'nofullscreen noremoteplayback');
-      v.disablePictureInPicture = false;
       container.appendChild(v);
       this.video = v;
+      // Altyazıyı da kendimiz çiziyoruz: kontrol çubuğunun üstünde durur, boyutu her tarayıcıda aynı çalışır
+      this.subEl = document.createElement('div');
+      this.subEl.className = 'sub-overlay';
+      container.appendChild(this.subEl);
+      this.subTimer = setInterval(() => this._renderSubtitle(), 100);
       // Kişisel ses seviyesi (her yeni videoda sıfırlanmasın)
       const vol = Number(localStorage.getItem('wp:volume'));
       if (Number.isFinite(vol) && vol >= 0 && vol <= 1 && localStorage.getItem('wp:volume') !== null) v.volume = vol;
@@ -242,6 +297,7 @@
         }
         this.cb.onSeek && this.cb.onSeek();
       });
+      on('seeked', () => this._renderSubtitle());
       on('waiting', () => (this.buffering = true));
       on('playing', () => (this.buffering = false));
       on('canplay', () => (this.buffering = false));
@@ -270,6 +326,15 @@
     toggleMute() {
       this.video.muted = !this.video.muted;
       return this.video.muted;
+    }
+    /** Oynatma konumundan sonra ne kadarının indirildiği (saniye) — zaman çubuğunda gösterilir. */
+    bufferedEnd() {
+      const v = this.video;
+      const t = v.currentTime;
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= t + 0.5 && v.buffered.end(i) >= t) return v.buffered.end(i);
+      }
+      return t;
     }
 
     async load(src) {
@@ -322,50 +387,73 @@
     }
 
     /**
-     * Altyazıyı yükler. Satırlar (cue) programatik eklenir; böylece zamanlama (kaydırma / FPS oranı)
-     * dosyayı yeniden yüklemeden anında değiştirilebilir.
+     * Altyazıyı yükler. Zamanlama (kaydırma / FPS oranı) dosyayı yeniden yüklemeden anında değiştirilebilir.
      * @param {{offset:number, ratio:number}} [sync] video_zamanı = altyazı_zamanı * ratio + offset
      */
     setSubtitles(vttText, label, visible = true, sync) {
       this.subCues = parseVtt(vttText);
       this.subSync = sync || { offset: 0, ratio: 1 };
-      this.subVisible = visible;
-      if (!this.subTrack) this.subTrack = this.video.addTextTrack('subtitles', 'Altyazı', 'tr');
-      this._renderSubtitleCues();
+      this.setSubtitlesVisible(visible);
+      this._subKey = null;
+      this._renderSubtitle();
     }
 
     setSubtitleSync(sync) {
       this.subSync = sync || { offset: 0, ratio: 1 };
-      this._renderSubtitleCues();
-    }
-
-    _renderSubtitleCues() {
-      const t = this.subTrack;
-      if (!t) return;
-      t.mode = 'hidden'; // "disabled" iken cues listesine erişilemez
-      for (const c of Array.from(t.cues || [])) t.removeCue(c);
-      const offset = Number(this.subSync.offset) || 0;
-      const ratio = Number(this.subSync.ratio) || 1;
-      for (const c of this.subCues || []) {
-        const end = c.end * ratio + offset;
-        if (end <= 0) continue;
-        t.addCue(new VTTCue(Math.max(0, c.start * ratio + offset), end, c.text));
-      }
-      t.mode = this.subVisible ? 'showing' : 'hidden';
+      this._subKey = null;
+      this._renderSubtitle();
     }
 
     setSubtitlesVisible(visible) {
       this.subVisible = visible;
-      if (this.subTrack && this.subCues) this.subTrack.mode = visible ? 'showing' : 'hidden';
+      this.subEl.hidden = !visible;
     }
 
     clearSubtitles() {
       this.subCues = null;
-      const t = this.subTrack;
-      if (!t) return;
-      t.mode = 'hidden';
-      for (const c of Array.from(t.cues || [])) t.removeCue(c);
-      t.mode = 'disabled';
+      this._subKey = null;
+      this.subEl.replaceChildren();
+    }
+
+    /** Videonun t anında ekranda olması gereken altyazı satırları (zamanlama uygulanmış). */
+    cuesAt(t) {
+      const cues = this.subCues;
+      if (!cues || !cues.length) return [];
+      const offset = Number(this.subSync && this.subSync.offset) || 0;
+      const ratio = Number(this.subSync && this.subSync.ratio) || 1;
+      const orig = (t - offset) / ratio;
+      // Başlangıcı orig'den önce olan son satırı ikili aramayla bul, geriye doğru hâlâ süren satırları topla
+      let lo = 0;
+      let hi = cues.length - 1;
+      let idx = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (cues[mid].start <= orig) {
+          idx = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      const out = [];
+      for (let i = idx; i >= 0 && i > idx - 30; i--) if (cues[i].end > orig) out.push(cues[i]);
+      return out.reverse();
+    }
+
+    /** Zamanlaması uygulanmış tüm satırlar (zamanlama penceresi ve testler için). */
+    scheduledCues() {
+      const offset = Number(this.subSync && this.subSync.offset) || 0;
+      const ratio = Number(this.subSync && this.subSync.ratio) || 1;
+      return (this.subCues || []).map((c) => ({ start: c.start * ratio + offset, end: c.end * ratio + offset, text: c.text }));
+    }
+
+    _renderSubtitle() {
+      if (!this.subCues) return;
+      const active = this.cuesAt(this.video.currentTime || 0);
+      const key = active.map((c) => `${c.start}:${c.text}`).join('|');
+      if (key === this._subKey) return;
+      this._subKey = key;
+      this.subEl.replaceChildren(...active.map((c) => renderCueText(c.text)));
     }
 
     enterNativeFullscreen() {
@@ -374,6 +462,8 @@
 
     destroy() {
       this.destroyed = true;
+      clearInterval(this.subTimer);
+      this.subEl.remove();
       for (const [ev, fn] of this._listeners) this.video.removeEventListener(ev, fn);
       if (this.hls) this.hls.destroy();
       this.video.pause();

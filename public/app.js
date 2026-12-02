@@ -455,6 +455,7 @@
     search.hidden = !s || s.type === 'youtube'; // özellik kapalıysa da görünür; tıklayınca nedenini açıklar
     search.disabled = !canUpload;
     if (!canUpload && $('#subsDialog').open) $('#subsDialog').close();
+    updateControls(); // CC düğmesi hemen güncellensin
   }
 
   function createPlayer(Klass, src) {
@@ -475,6 +476,13 @@
       onError: (text) => state.player === player && showError(text),
     });
     state.player = player;
+    if (player.video) {
+      // Kontrol çubuğu (süre, oynat simgesi, yüklenen kısım) beklemeden güncellensin
+      for (const ev of ['loadedmetadata', 'durationchange', 'play', 'pause', 'seeked', 'volumechange', 'progress', 'waiting', 'playing']) {
+        player.video.addEventListener(ev, () => state.player === player && updateControls());
+      }
+    }
+    updateControls();
     player.load(src).catch((err) => state.player === player && showError(err.message || String(err)));
   }
 
@@ -682,14 +690,20 @@
     }
   });
 
-  $('#fullscreenBtn').addEventListener('click', () => {
+  function isFullscreen() {
+    return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function toggleFullscreen() {
     const wrap = $('#playerWrap');
     if (document.fullscreenElement) return document.exitFullscreen();
+    if (document.webkitFullscreenElement) return document.webkitExitFullscreen();
     if (wrap.requestFullscreen) return wrap.requestFullscreen().catch(() => {});
     if (wrap.webkitRequestFullscreen) return wrap.webkitRequestFullscreen();
     // iOS Safari: sadece video öğesi tam ekran olabilir
     if (state.player && state.player.enterNativeFullscreen) state.player.enterNativeFullscreen();
-  });
+  }
+  $('#fullscreenBtn').addEventListener('click', toggleFullscreen);
 
   // ------------------------------------------------------------------ çizim
 
@@ -1275,33 +1289,277 @@
     if (t && t.tagName === 'BUTTON' && (key === ' ' || key === 'enter')) t.blur();
     if (key === 'f') {
       e.preventDefault();
-      $('#fullscreenBtn').click();
+      toggleFullscreen();
+      return;
+    }
+    if (key === 'enter' && isFullscreen()) {
+      e.preventDefault();
+      openFsChat();
       return;
     }
     const p = state.player;
     if (!p || !p.ready) return;
+    showControlsBriefly();
     if (key === ' ' || key === 'k') {
       if (onVideo && key === ' ') return;
       e.preventDefault();
-      if (!canControl()) return denyControl();
-      if (p.isPaused()) {
-        state.blocked = false;
-        const r = p.play();
-        if (r && r.catch) r.catch(() => {});
-      } else {
-        p.pause();
-      }
+      togglePlay();
     } else if (key === 'arrowleft' || key === 'arrowright') {
       if (onVideo) return;
       e.preventDefault();
-      if (!canControl()) return denyControl();
-      p.userSeek(p.getTime() + (key === 'arrowright' ? 10 : -10));
+      skip(key === 'arrowright' ? 10 : -10);
     } else if (key === 'm') {
       toast(p.toggleMute() ? '🔇 Ses kapalı' : '🔊 Ses açık', 1500);
     } else if (key === 'c' && state.subtitle) {
       $('#subToggleBtn').click();
     }
   });
+
+  // ------------------------------------------------------------------ kendi oynatıcı kontrollerimiz
+
+  const ICONS = {
+    play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+    pause: '<path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/>',
+    back:
+      '<path d="M12 4V1.5L7.5 5 12 8.5V6a6.5 6.5 0 1 1-6.5 6.5h-2A8.5 8.5 0 1 0 12 4z"/>' +
+      '<text x="12.2" y="15.6" font-size="6.6" font-weight="700" text-anchor="middle" font-family="sans-serif">10</text>',
+    fwd:
+      '<path d="M12 4V1.5L16.5 5 12 8.5V6a6.5 6.5 0 1 0 6.5 6.5h2A8.5 8.5 0 1 1 12 4z"/>' +
+      '<text x="11.8" y="15.6" font-size="6.6" font-weight="700" text-anchor="middle" font-family="sans-serif">10</text>',
+    volume:
+      '<path d="M3 9.5v5h4l5 4.5v-14L7 9.5z"/><path d="M15 8.5a4.5 4.5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M17.5 5.5a8.5 8.5 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    muted:
+      '<path d="M3 9.5v5h4l5 4.5v-14L7 9.5z"/><path d="M16 9.5l5 5m0-5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    cc:
+      '<rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/>' +
+      '<text x="12" y="15.3" font-size="7" font-weight="700" text-anchor="middle" font-family="sans-serif">CC</text>',
+    fs: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    fsExit:
+      '<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    chat: '<path d="M4 4.5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
+  };
+
+  function setIcon(el, name) {
+    if (el.dataset.icon === name) return;
+    el.dataset.icon = name;
+    el.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[name]}</svg>`;
+  }
+  setIcon($('#cBack'), 'back');
+  setIcon($('#cFwd'), 'fwd');
+  setIcon($('#cSubs'), 'cc');
+  setIcon($('#cChat'), 'chat');
+
+  const ctrl = { lastMove: 0, dragging: false, dragTime: 0, hovering: false, pointer: 'mouse' };
+
+  /** Kontroller sadece kendi (HTML5) oynatıcımızda; YouTube kendi kontrollerini kullanır. */
+  function html5Player() {
+    const p = state.player;
+    return p && p.kind === 'html5' ? p : null;
+  }
+
+  function togglePlay() {
+    const p = state.player;
+    if (!p || !p.ready) return;
+    if (!canControl()) return denyControl();
+    if (p.isPaused()) {
+      state.blocked = false;
+      const r = p.play();
+      if (r && r.catch) r.catch(() => {});
+    } else {
+      p.pause();
+    }
+    showControlsBriefly();
+  }
+
+  function skip(seconds) {
+    const p = state.player;
+    if (!p || !p.ready) return;
+    if (!canControl()) return denyControl();
+    const dur = p.getDuration();
+    const t = p.getTime() + seconds;
+    p.userSeek(dur ? Math.min(t, dur - 0.5) : t); // herkese yayılır
+    showControlsBriefly();
+  }
+
+  function showControlsBriefly() {
+    ctrl.lastMove = Date.now();
+    updateControls();
+  }
+
+  function updateControls() {
+    const wrap = $('#playerWrap');
+    const p = html5Player();
+    $('#controls').hidden = !p;
+    $('#fullscreenBtn').hidden = !state.player || Boolean(p); // YouTube için köşedeki tam ekran düğmesi
+    if (!p) {
+      $('#spinner').hidden = true;
+      wrap.classList.remove('show-controls', 'idle', 'dragging');
+      return;
+    }
+    const v = p.video;
+    const dur = p.getDuration();
+    const t = ctrl.dragging ? ctrl.dragTime : p.getTime();
+    setIcon($('#cPlay'), p.isPaused() ? 'play' : 'pause');
+    $('#cPlay').title = p.isPaused() ? 'Oynat (K)' : 'Durdur (K)';
+    $('#cTime').textContent = `${fmtTime(t)} / ${dur ? fmtTime(dur) : '--:--'}`;
+    const pct = dur ? Math.min(100, (t / dur) * 100) : 0;
+    $('#seekPlayed').style.width = `${pct}%`;
+    $('#seekThumb').style.left = `${pct}%`;
+    $('#seekBuffered').style.width = dur ? `${Math.min(100, (p.bufferedEnd() / dur) * 100)}%` : '0';
+    setIcon($('#cMute'), v.muted || v.volume === 0 ? 'muted' : 'volume');
+    if (document.activeElement !== $('#cVol')) $('#cVol').value = String(v.muted ? 0 : v.volume);
+    $('#cSubs').hidden = !state.subtitle;
+    $('#cSubs').classList.toggle('on', Boolean(state.subtitle) && !state.subtitleHidden);
+    const fs = isFullscreen();
+    setIcon($('#cFull'), fs ? 'fsExit' : 'fs');
+    $('#cFull').title = fs ? 'Tam ekrandan çık (F)' : 'Tam ekran (F)';
+    $('#cChat').hidden = !fs;
+    // Yükleniyor / takılıyor göstergesi
+    $('#spinner').hidden = !(!p.ready || (state.pb && state.pb.playing && !state.blocked && p.isBuffering()));
+    // Fare 2.5 sn kıpırdamazsa kontrolleri (ve tam ekranda imleci) gizle; duraklatılmışken hep görünür
+    const visible =
+      p.isPaused() ||
+      ctrl.dragging ||
+      ctrl.hovering ||
+      Date.now() - ctrl.lastMove < 2500 ||
+      !$('#fsChat').hidden ||
+      // klavyeyle gezinirken açık kalsın (fareyle tıklanan düğmenin odağı sayılmaz)
+      Boolean($('#controls').querySelector(':focus-visible'));
+    wrap.classList.toggle('show-controls', visible);
+    wrap.classList.toggle('idle', !visible);
+    wrap.classList.toggle('dragging', ctrl.dragging);
+  }
+  setInterval(updateControls, 250);
+
+  // ---- zaman çubuğu: tıkla / sürükle (bırakınca herkese yayılır), üzerine gelince saat
+  const seekBar = $('#seekBar');
+  function seekTimeAt(e) {
+    const p = html5Player();
+    const r = seekBar.getBoundingClientRect();
+    const x = Math.min(Math.max(e.clientX - r.left, 0), r.width);
+    return p && r.width ? (x / r.width) * p.getDuration() : 0;
+  }
+  seekBar.addEventListener('pointerdown', (e) => {
+    const p = html5Player();
+    if (!p || !p.getDuration()) return;
+    if (!canControl()) return denyControl();
+    ctrl.dragging = true;
+    ctrl.dragTime = seekTimeAt(e);
+    seekBar.setPointerCapture(e.pointerId);
+    updateControls();
+  });
+  seekBar.addEventListener('pointermove', (e) => {
+    if (!ctrl.dragging) return;
+    ctrl.dragTime = seekTimeAt(e);
+    updateControls();
+  });
+  /** Fare zaman çubuğunun üzerindeyse o noktanın saatini göster (kontroller gizliyken gelinse de). */
+  function updateSeekTip(e) {
+    const p = html5Player();
+    const tip = $('#seekTip');
+    const r = seekBar.getBoundingClientRect();
+    const over = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top - 6 && e.clientY <= r.bottom + 6;
+    if (!p || !p.getDuration() || (!over && !ctrl.dragging)) {
+      tip.hidden = true;
+      return;
+    }
+    const t = ctrl.dragging ? ctrl.dragTime : seekTimeAt(e);
+    tip.hidden = false;
+    tip.textContent = fmtTime(t);
+    tip.style.left = `${(t / p.getDuration()) * 100}%`;
+  }
+  seekBar.addEventListener('pointerleave', () => {
+    if (!ctrl.dragging) $('#seekTip').hidden = true;
+  });
+  seekBar.addEventListener('pointerup', () => {
+    if (!ctrl.dragging) return;
+    ctrl.dragging = false;
+    $('#seekTip').hidden = true;
+    const p = html5Player();
+    if (p) p.userSeek(ctrl.dragTime);
+    updateControls();
+  });
+  seekBar.addEventListener('pointercancel', () => {
+    ctrl.dragging = false;
+    updateControls();
+  });
+
+  // ---- düğmeler
+  $('#cPlay').addEventListener('click', togglePlay);
+  $('#cBack').addEventListener('click', () => skip(-10));
+  $('#cFwd').addEventListener('click', () => skip(10));
+  $('#cMute').addEventListener('click', () => {
+    const p = html5Player();
+    if (!p) return;
+    p.toggleMute();
+    if (!p.video.muted && p.video.volume === 0) p.video.volume = 0.5;
+    updateControls();
+  });
+  $('#cVol').addEventListener('input', (e) => {
+    const p = html5Player();
+    if (!p) return;
+    p.video.volume = Number(e.target.value);
+    p.video.muted = p.video.volume === 0;
+    updateControls();
+  });
+  $('#cSubs').addEventListener('click', () => $('#subToggleBtn').click());
+  $('#cFull').addEventListener('click', toggleFullscreen);
+  $('#cChat').addEventListener('click', openFsChat);
+  $('#controls').addEventListener('pointerenter', () => (ctrl.hovering = true));
+  $('#controls').addEventListener('pointerleave', () => (ctrl.hovering = false));
+
+  // ---- videoya tıkla: oynat/durdur, çift tıkla: tam ekran. Dokunmatikte ilk dokunuş kontrolleri gösterir.
+  const wrapEl = $('#playerWrap');
+  wrapEl.addEventListener('pointerdown', (e) => (ctrl.pointer = e.pointerType), true);
+  wrapEl.addEventListener('pointermove', (e) => {
+    updateSeekTip(e);
+    if (e.pointerType === 'touch') return;
+    ctrl.lastMove = Date.now();
+    if (!wrapEl.classList.contains('show-controls')) updateControls();
+  });
+  $('#playerHost').addEventListener('click', () => {
+    if (!html5Player()) return;
+    if (ctrl.pointer === 'touch' && !wrapEl.classList.contains('show-controls')) return showControlsBriefly();
+    togglePlay();
+  });
+  $('#playerHost').addEventListener('dblclick', () => {
+    if (html5Player()) toggleFullscreen();
+  });
+
+  // Altyazı boyutu oynatıcı yüksekliğiyle orantılı olsun
+  new ResizeObserver(([entry]) => {
+    wrapEl.style.setProperty('--ph', `${Math.round(entry.contentRect.height)}px`);
+  }).observe(wrapEl);
+
+  // ---- tam ekrandayken sohbete yazma
+  function openFsChat() {
+    if (!isFullscreen()) return;
+    $('#fsChat').hidden = false;
+    $('#fsChatInput').focus();
+    updateControls();
+  }
+  function closeFsChat() {
+    $('#fsChat').hidden = true;
+    $('#fsChatInput').value = '';
+    $('#fsChatInput').blur();
+    updateControls();
+  }
+  $('#fsChat').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('#fsChatInput').value.trim();
+    if (text) emit('chat', { text });
+    closeFsChat();
+  });
+  $('#fsChatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeFsChat();
+  });
+  for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(ev, () => {
+      if (!isFullscreen()) closeFsChat();
+      updateControls();
+    });
+  }
 
   // ------------------------------------------------------------------ başlat
   initHome();
