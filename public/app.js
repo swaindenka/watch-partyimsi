@@ -1,8 +1,17 @@
 'use strict';
 
 (function () {
-  const { Html5Player, YouTubePlayer, parseSourceInput, toVtt, readSubtitleFile, openSubtitlesHash, computeSync, ratioLabel } =
-    window.WP;
+  const {
+    Html5Player,
+    YouTubePlayer,
+    parseSourceInput,
+    toVtt,
+    readSubtitleFile,
+    openSubtitlesHash,
+    computeSync,
+    ratioLabel,
+    canElementFullscreen,
+  } = window.WP;
   const $ = (sel) => document.querySelector(sel);
 
   // ------------------------------------------------------------------ ayarlar
@@ -534,6 +543,8 @@
     const p = state.player;
     const pb = state.pb;
     if (!p || !p.ready || !pb) return;
+    // Kullanıcının başlattığı sarma bitmeden düzeltme yapma: bitince (seeked) zaten herkese yayılacak
+    if (p.userSeekInProgress()) return;
     const target = expectedTime();
     // + : öndeyiz, - : gerideyiz. Doğru saniyeye atladığımızda fark sıfırlanır; atlamadan önceki büyük değeri
     // göstermeyiz/bildirmeyiz (yoksa her sarmadan sonra listede kısa süre "30 sn geride" görünür).
@@ -1400,7 +1411,8 @@
     const wrap = $('#playerWrap');
     const p = html5Player();
     $('#controls').hidden = !p;
-    $('#fullscreenBtn').hidden = !state.player || Boolean(p); // YouTube için köşedeki tam ekran düğmesi
+    // YouTube için köşedeki tam ekran düğmesi. iPhone'da bölüm tam ekranı yok; orada YouTube'un kendi düğmesi kullanılır.
+    $('#fullscreenBtn').hidden = !state.player || Boolean(p) || !canElementFullscreen();
     if (!p) {
       $('#spinner').hidden = true;
       wrap.classList.remove('show-controls', 'idle', 'dragging');

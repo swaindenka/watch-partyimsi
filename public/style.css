@@ -1000,6 +1000,13 @@ kbd {
   padding: 12px 14px;
 }
 
+/* Dokunmatik cihazlarda ses tuşlarla ayarlanır (iPhone'da web sayfası ses seviyesini değiştiremez) */
+@media (hover: none) {
+  .vol input[type='range'] {
+    display: none;
+  }
+}
+
 /* ------------------------------------------------------------ mobil */
 
 @media (max-width: 900px) {

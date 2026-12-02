@@ -29,6 +29,8 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
   ±10 sn, sürüklenebilir zaman çubuğu (üzerine gelince saat, indirilen kısım), ses, altyazı (CC), tam ekran.
   Fare durunca gizlenir; videoya tıklamak oynatır/durdurur, çift tıklamak tam ekran yapar. Altyazı kontrol
   çubuğunun altında kalmaz. (YouTube videolarında YouTube'un kendi kontrolleri kullanılır.)
+  **iPhone'da** tam ekran düğmesi videonun kendi tam ekranını açar; altyazı ve zamanlaması orada da görünür
+  (sohbet balonları görünmez). YouTube videolarında iPhone'da YouTube'un kendi tam ekran düğmesi kullanılır.
 - **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür; tam ekrandayken <kbd>Enter</kbd> ile yazılır.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.

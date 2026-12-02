@@ -56,6 +56,11 @@
     return ytPromise;
   }
 
+  /** Sayfanın bir bölümü (oynatıcı + sohbet balonları) tam ekran yapılabiliyor mu? iPhone Safari'de hayır. */
+  function canElementFullscreen() {
+    return Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  }
+
   function isHlsUrl(url) {
     try {
       return /\.m3u8$/i.test(new URL(url).pathname);
@@ -306,6 +311,22 @@
         localStorage.setItem('wp:volume', String(v.volume));
         localStorage.setItem('wp:muted', v.muted ? '1' : '0');
       });
+
+      // iPhone'un kendi tam ekranı ve resim-içinde-resim: bizim altyazı katmanımız orada görünmez,
+      // o sırada altyazıyı tarayıcının kendi altyazı sistemiyle gösteririz.
+      this.nativeShown = false;
+      const native = (shown) => () => {
+        this.nativeShown = shown;
+        this._syncNativeTrackMode();
+      };
+      on('webkitbeginfullscreen', native(true));
+      on('webkitendfullscreen', native(false));
+      on('enterpictureinpicture', native(true));
+      on('leavepictureinpicture', native(false));
+      on('webkitpresentationmodechanged', () => {
+        this.nativeShown = Boolean(v.webkitPresentationMode) && v.webkitPresentationMode !== 'inline';
+        this._syncNativeTrackMode();
+      });
     }
 
     /**
@@ -317,6 +338,14 @@
       if (typeof v.mozHasAudio === 'boolean') return !v.mozHasAudio;
       if (typeof v.webkitAudioDecodedByteCount === 'number') return v.webkitAudioDecodedByteCount === 0;
       return null;
+    }
+
+    /**
+     * Kullanıcının (ya da tarayıcının kendi kontrollerinin: iPhone tam ekranı, resim-içinde-resim) başlattığı bir sarma
+     * sürüyor mu? Sürerken senkron döngüsü araya girmemeli; yoksa yavaş bağlantıda sarmayı yarıda geri alır.
+     */
+    userSeekInProgress() {
+      return this.video.seeking && !this.internalSeek;
     }
 
     /** Kullanıcının kendi sarması gibi davranır (herkese yayılır). */
@@ -396,23 +425,58 @@
       this.setSubtitlesVisible(visible);
       this._subKey = null;
       this._renderSubtitle();
+      this._renderNativeCues();
     }
 
     setSubtitleSync(sync) {
       this.subSync = sync || { offset: 0, ratio: 1 };
       this._subKey = null;
       this._renderSubtitle();
+      this._renderNativeCues();
     }
 
     setSubtitlesVisible(visible) {
       this.subVisible = visible;
       this.subEl.hidden = !visible;
+      this._syncNativeTrackMode();
     }
 
     clearSubtitles() {
       this.subCues = null;
       this._subKey = null;
       this.subEl.replaceChildren();
+      this._renderNativeCues();
+    }
+
+    /**
+     * Altyazının tarayıcının kendi altyazı sistemindeki kopyası. Normalde gizli ("hidden": tarayıcı çizmez,
+     * ekranda bizim katmanımız var); sadece iPhone tam ekranı / resim-içinde-resim sırasında gösterilir.
+     */
+    _renderNativeCues() {
+      if (!this.nativeTrack) {
+        if (!this.subCues) return;
+        this.nativeTrack = this.video.addTextTrack('subtitles', 'Altyazı', 'tr');
+      }
+      const t = this.nativeTrack;
+      t.mode = 'hidden'; // "disabled" iken cues listesine erişilemez
+      for (const c of Array.from(t.cues || [])) t.removeCue(c);
+      for (const c of this.scheduledCues()) {
+        if (c.end <= 0) continue;
+        try {
+          // Kendi katmanımızla aynı: {\an8} gibi ASS etiketlerini ve <i>/<b>/<u> dışındaki etiketleri at
+          const text = c.text.replace(/\{\\[^}]*\}/g, '').replace(/<(?!\/?[ibu]>)[^>]*>/gi, '');
+          t.addCue(new VTTCue(Math.max(0, c.start), c.end, text));
+        } catch {
+          /* bozuk satır */
+        }
+      }
+      this._syncNativeTrackMode();
+    }
+
+    _syncNativeTrackMode() {
+      const t = this.nativeTrack;
+      if (!t) return;
+      t.mode = this.subCues && this.subVisible && this.nativeShown ? 'showing' : 'hidden';
     }
 
     /** Videonun t anında ekranda olması gereken altyazı satırları (zamanlama uygulanmış). */
@@ -506,7 +570,9 @@
           videoId,
           width: '100%',
           height: '100%',
-          playerVars: { playsinline: 1, rel: 0, fs: 0, modestbranding: 1, origin: location.origin },
+          // fs: Kendi tam ekran düğmemiz (sohbet balonları görünsün diye) bölüm tam ekranı gerektirir. iPhone'da bu
+          // yok; orada YouTube'un kendi tam ekran düğmesini açık bırakırız, yoksa video hiç tam ekran olamaz.
+          playerVars: { playsinline: 1, rel: 0, fs: canElementFullscreen() ? 0 : 1, modestbranding: 1, origin: location.origin },
           events: {
             onReady: () => {
               if (this.destroyed) return;
@@ -570,6 +636,9 @@
     }
     audioMissing() {
       return null;
+    }
+    userSeekInProgress() {
+      return false;
     }
     pause() {
       this.wantPlaying = false;
@@ -646,6 +715,7 @@
     toVtt,
     readSubtitleFile,
     openSubtitlesHash,
+    canElementFullscreen,
     parseVtt,
     computeSync,
     ratioLabel,
