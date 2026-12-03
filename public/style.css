@@ -432,7 +432,8 @@ button:disabled,
   flex: 1 1 100%; /* link kutusu kendi satırında, düğmeler altında */
 }
 .sourcebar.disabled form,
-.sourcebar.disabled #fileBtn {
+.sourcebar.disabled #fileBtn,
+.sourcebar.disabled #liveBtn {
   opacity: 0.45;
 }
 .statusline {
@@ -763,6 +764,16 @@ select {
 }
 .banner span {
   flex: 1;
+}
+/* Canlı paylaşım: izleyicinin bağlantı durumu (üstte, ortada) */
+.banner.live-notice {
+  top: 12px;
+  bottom: auto;
+  right: 12px;
+  align-items: center;
+  background: #10202aee;
+  border-color: #6cc4ff88;
+  color: #d6eeff;
 }
 .toast.action {
   pointer-events: auto;

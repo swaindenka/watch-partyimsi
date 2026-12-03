@@ -36,15 +36,22 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
  *                                          apiKey yoksa otomatik altyazı kapalıdır.
  * @param {object} [options.audioFix]       Ses düzeltici (AC3/E-AC3/DTS → AAC) ayarları: { ffmpegPath, allowPrivate, maxRunning, readrate }
  *                                          Verilmezse ya da ffmpeg bulunamazsa kapalıdır.
+ * @param {object[]} [options.iceServers]   Canlı paylaşım için STUN/TURN sunucuları (RTCIceServer listesi).
+ * @param {number} [options.liveGraceMs]    Canlı paylaşımda yayıncı ayrılınca oda durdurulmadan önce beklenecek süre.
  */
 function createApp(options = {}) {
   const opts = {
     hostGraceMs: 15_000,
     maxWaitMs: 20_000, // "yavaş olanı bekle": en fazla bu kadar beklenir, sonra onsuz devam edilir
+    liveGraceMs: 8_000, // canlı paylaşımda yayıncı ayrılırsa bu kadar beklenip (sayfa yenileme) oda durdurulur
     emptyRoomTtlMs: 30 * 60_000,
     ...options,
   };
   const subOpts = opts.subtitles || {};
+  // Canlı paylaşımda tarayıcıların birbirini bulması için (STUN; zorlu ağlar için TURN eklenebilir)
+  const iceServers = Array.isArray(opts.iceServers)
+    ? opts.iceServers
+    : [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
   const defaultLang = normalizeLang(subOpts.defaultLang, 'tr');
   const os = subOpts.apiKey ? new OpenSubtitlesClient(subOpts) : null;
   // Anime adları için (OpenSubtitles açıksa; ANILIST=0 ile kapatılabilir)
@@ -107,6 +114,11 @@ function createApp(options = {}) {
             anilist: anilist ? { enabled: true, lastError: anilist.lastError } : { enabled: false },
           }
         : { enabled: false, reason: 'OPENSUBTITLES_API_KEY tanımlı değil' },
+      // Canlı paylaşım: kaç STUN adresi var, TURN tanımlı mı (adres ve şifre gösterilmez)
+      liveShare: {
+        stun: iceServers.flatMap((x) => [].concat(x.urls || [])).filter((u) => /^stuns?:/.test(u)).length,
+        turn: iceServers.some((x) => [].concat(x.urls || []).some((u) => /^turns?:/.test(u))),
+      },
     });
   });
   app.use(express.static(PUBLIC_DIR));
@@ -191,6 +203,20 @@ function createApp(options = {}) {
       return;
     }
     if (!waiting.length) resumeAfterWait(room);
+  }
+
+  /** Canlı paylaşımda yayıncı ayrıldı: kısa süre içinde dönmezse (sayfa yenileme değilse) videoyu durdur. */
+  function scheduleLivePause(room, name) {
+    clearTimeout(room.liveGraceTimer);
+    room.liveGraceTimer = setTimeout(() => {
+      room.liveGraceTimer = null;
+      if (!room.source || room.source.type !== 'live' || room.sharer || !room.playback.playing) return;
+      clearAutoPause(room);
+      room.setPlayback(false, room.currentTime());
+      emitPlayback(room, 'livepause', { by: name });
+      systemMessage(room, `📡 ${name} ayrıldığı için yayın durduruldu. Geri gelip dosyasını tekrar seçince devam edebilirsiniz.`);
+    }, opts.liveGraceMs);
+    room.liveGraceTimer.unref?.();
   }
 
   function systemMessage(room, text) {
@@ -489,6 +515,9 @@ function createApp(options = {}) {
       }
 
       if (room.isHost(user) && !room.hasClient(user.clientId)) scheduleHostHandover(room);
+      if (room.source && room.source.type === 'live' && user.clientId === room.liveSharerClientId && !room.sharer) {
+        scheduleLivePause(room, user.name);
+      }
       broadcastMeta(room);
     }
 
@@ -546,7 +575,7 @@ function createApp(options = {}) {
         room: room.snapshot(),
         messages: room.messages,
         reactions: REACTIONS,
-        features: { opensubtitles: Boolean(os) },
+        features: { opensubtitles: Boolean(os), rtc: { iceServers } },
         languages: LANGUAGES,
       });
       systemMessage(room, `${user.name} odaya katıldı.`);
@@ -556,6 +585,56 @@ function createApp(options = {}) {
     socket.on('leave', (ack) => {
       leave();
       fn(ack)({ ok: true });
+    });
+
+    // ---- canlı paylaşım: WebRTC bağlantı mesajları (teklif/cevap/ICE) sadece yayıncı ile izleyiciler arasında aktarılır.
+    // Video sunucudan geçmez.
+    socket.on('rtc', (payload) => {
+      const c = ctx();
+      if (!c) return;
+      const { room, user } = c;
+      if (!room.source || room.source.type !== 'live') return;
+      if (!payload || typeof payload.to !== 'string' || !payload.data || typeof payload.data !== 'object') return;
+      if (!allowRate(user, 'rtc', 600, 10_000)) return;
+      let size = 0;
+      try {
+        size = JSON.stringify(payload.data).length;
+      } catch {
+        return;
+      }
+      if (size > 64_000) return;
+      let targetSid = null;
+      let target = null;
+      for (const [sid, u] of room.users) {
+        if (u.id === payload.to) {
+          targetSid = sid;
+          target = u;
+          break;
+        }
+      }
+      if (!target || target === user) return;
+      const sharer = room.liveSharerClientId;
+      if (user.clientId !== sharer && target.clientId !== sharer) return;
+      io.to(targetSid).emit('rtc', { from: user.id, data: payload.data });
+    });
+
+    // Sayfayı yenileyen / sunucu yeniden başladıktan sonra dosyayı tekrar seçen yayıncı yayını sürdürür
+    socket.on('live:claim', (payload, ack) => {
+      ack = fn(ack);
+      const c = ctx();
+      if (!c) return ack({ error: 'Odada değilsin.' });
+      const { room, user } = c;
+      const s = room.source;
+      if (!s || s.type !== 'live' || !payload || payload.sourceId !== s.id) return ack({ error: 'Odada canlı paylaşım yok.' });
+      const current = room.sharer;
+      if (current && current.clientId !== user.clientId) return ack({ error: `Bu yayını ${current.name} paylaşıyor.` });
+      if (!current && !room.canControl(user)) return ack({ error: 'Yayını şu an sadece oda sahibi sürdürebilir.' });
+      if (!current) {
+        room.liveSharerClientId = user.clientId;
+        systemMessage(room, `📡 ${user.name} canlı paylaşımı sürdürüyor.`);
+        broadcastMeta(room);
+      }
+      ack({ ok: true });
     });
 
     socket.on('source', (payload, ack) => {
@@ -572,6 +651,8 @@ function createApp(options = {}) {
       room.hadSource = true;
       room.subtitle = null; // altyazı videoya özeldir
       room.setPlayback(false, 0);
+      room.liveSharerClientId = source.type === 'live' ? user.clientId : null;
+      broadcastMeta(room); // paylaşan (sharerId) kaynaktan önce bilinsin
       io.to(room.id).emit('source', {
         source,
         playback: room.playback,
@@ -579,7 +660,12 @@ function createApp(options = {}) {
         by: user.name,
         byId: user.id,
       });
-      systemMessage(room, `🎬 ${user.name} yeni video açtı: ${source.title}`);
+      systemMessage(
+        room,
+        source.type === 'live'
+          ? `📡 ${user.name} canlı paylaşım başlattı: ${source.title} (video ${user.name}'in bilgisayarından herkese gidiyor)`
+          : `🎬 ${user.name} yeni video açtı: ${source.title}`
+      );
       ack({ ok: true, source });
       if (os && source.type !== 'youtube') autoFetchSubtitle(room, source);
       checkAudio(room, source);
@@ -789,6 +875,7 @@ function createApp(options = {}) {
       const keepId = (v) => (typeof v === 'string' && /^[a-z0-9]{8}$/.test(v) ? v : null);
       source.id = keepId(payload.source.id) || source.id; // aynı kimlik: oynatıcılar yeniden yüklenmez
       const pb = payload.playback || {};
+      room.liveSharerClientId = null; // canlı paylaşımda yayıncı, dosyası olan sekme "live:claim" ile kendini bildirir
       room.source = source;
       room.hadSource = true;
       room.setPlayback(pb.playing === true, cleanTime(pb.time) ?? 0);
@@ -869,6 +956,7 @@ function createApp(options = {}) {
         clearTimeout(r.cleanupTimer);
         clearTimeout(r.metaTimer);
         if (r.autoPause) clearTimeout(r.autoPause.timer);
+        clearTimeout(r.liveGraceTimer);
       }
       return new Promise((resolve) => io.close(() => resolve()));
     },

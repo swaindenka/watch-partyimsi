@@ -313,7 +313,7 @@
       on('error', () => this.cb.onError && this.cb.onError(mediaErrorText(v.error)));
       on('volumechange', () => {
         // Ses tarayıcının kendi arayüzünden değiştiyse (ör. iPhone tam ekranı) tercihe yansıt
-        if (this.extAudio) return;
+        if (this.extAudio || this.monitorAudio) return;
         if (v.volume !== this.userVolume || v.muted !== this.userMuted) {
           this.userVolume = v.volume;
           this.userMuted = v.muted;
@@ -394,10 +394,21 @@
       localStorage.setItem('wp:muted', this.userMuted ? '1' : '0');
     }
     _applyVolume() {
-      const target = this.extAudio || this.video;
+      const target = this.extAudio || this.monitorAudio || this.video;
       target.volume = this.userVolume;
       target.muted = this.userMuted;
       if (this.extAudio) this.video.muted = true; // videonun kendi sesi (tarayıcı çalamıyordu) kapalı
+      else if (this.monitorAudio) {
+        // Firefox'ta canlı paylaşırken videonun sesi yakalanıp ayrı çalınıyor: yakalanan ses (izleyicilere giden) tam kalsın
+        this.video.volume = 1;
+        this.video.muted = false;
+      }
+    }
+
+    /** Canlı paylaşımda (Firefox) sesi çalan ayrı öğe: kişisel ses ayarı ona uygulanır, izleyicilerin sesi etkilenmez. */
+    setMonitorAudio(el) {
+      this.monitorAudio = el || null;
+      this._applyVolume();
     }
 
     // ------------------------------------------------------------ sunucuda çevrilen ses
@@ -665,9 +676,14 @@
       return (this.subCues || []).map((c) => ({ start: c.start * ratio + offset, end: c.end * ratio + offset, text: c.text }));
     }
 
+    /** Ekranda görünen görüntünün videodaki saniyesi (altyazı buna göre çizilir). */
+    _subtitleTime() {
+      return this.video.currentTime || 0;
+    }
+
     _renderSubtitle() {
       if (!this.subCues) return;
-      const active = this.cuesAt(this.video.currentTime || 0);
+      const active = this.cuesAt(this._subtitleTime());
       const key = active.map((c) => `${c.start}:${c.text}`).join('|');
       if (key === this._subKey) return;
       this._subKey = key;
@@ -690,6 +706,99 @@
       this.video.load();
       this.video.remove();
       if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
+    }
+  }
+
+  // ---------------------------------------------------------------- canlı paylaşım (izleyici)
+
+  /**
+   * Başka birinin tarayıcısından canlı gelen video (WebRTC). Videonun kendisi sarılamaz/durdurulamaz: oynat, durdur ve
+   * sarma isteği odaya gider, paylaşanın oynatıcısı uygular, görüntü buraya öyle gelir. Zaman, süre ve oynuyor/durdu
+   * bilgisi odanın durumundan okunur; altyazı yayın gecikmesi kadar geriden çizilir.
+   */
+  class LivePlayer extends Html5Player {
+    constructor(container, cb) {
+      // Video öğesinin kendi oynat/durdur/sarma olayları kullanıcı işlemi değildir (canlı akış hep oynar)
+      super(container, { ...cb, onPlay: null, onPause: null, onSeek: null });
+      this.kind = 'live';
+      this.supportsRate = false;
+      this.stream = null;
+      this.linked = false; // yayıncıya bağlı mı
+      this.latency = 0.3; // görüntünün yayıncının gerisinde kalma süresi (sn), ölçüldükçe güncellenir
+      this.video.preload = 'none';
+    }
+
+    async load() {
+      /* akış bağlantı kurulunca attachStream ile gelir */
+    }
+
+    attachStream(stream) {
+      if (this.stream === stream) return;
+      this.stream = stream;
+      this.video.srcObject = stream;
+    }
+
+    /**
+     * Yayıncıya bağlanınca oynatıcı hazır sayılır: video durmuşken bazı tarayıcılar (Firefox) hiç kare göndermez,
+     * ilk kareyi beklersek izleyici oynat düğmesine basamaz.
+     */
+    setLinked(on) {
+      this.linked = on;
+      if (on && !this.ready) {
+        this.ready = true;
+        if (this.cb.onReady) this.cb.onReady();
+      }
+    }
+
+    /** Canlı akışı oynat (oda durmuşken de: o zaman paylaşanın durdurduğu kare görünür). */
+    playStream() {
+      return this.video.play();
+    }
+
+    getTime() {
+      return (this.cb.roomTime && this.cb.roomTime()) || 0;
+    }
+    getDuration() {
+      return (this.cb.sourceDuration && this.cb.sourceDuration()) || 0;
+    }
+    isPaused() {
+      return !(this.cb.roomPlaying && this.cb.roomPlaying());
+    }
+    isBuffering() {
+      return !this.linked || this.video.readyState < 2;
+    }
+    play() {
+      if (this.cb.request) this.cb.request('play');
+      return Promise.resolve();
+    }
+    pause() {
+      if (this.cb.request) this.cb.request('pause');
+    }
+    userSeek(t) {
+      if (this.cb.request) this.cb.request('seek', Math.max(0, t));
+    }
+    seek() {}
+    setRate() {}
+    userSeekInProgress() {
+      return false;
+    }
+    bufferedEnd() {
+      return this.getTime();
+    }
+    audioMissing() {
+      if (!this.stream || !this.linked) return null;
+      return this.stream.getAudioTracks().length === 0;
+    }
+    _subtitleTime() {
+      const t = this.getTime();
+      return this.isPaused() ? t : Math.max(0, t - this.latency);
+    }
+    _renderNativeCues() {
+      /* iPhone'un kendi tam ekranı canlı akışın zamanını bilmez */
+    }
+    destroy() {
+      this.video.srcObject = null;
+      super.destroy();
     }
   }
 
@@ -865,6 +974,7 @@
 
   global.WP = {
     Html5Player,
+    LivePlayer,
     YouTubePlayer,
     parseSourceInput,
     toVtt,

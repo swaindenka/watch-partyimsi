@@ -11,11 +11,13 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **Senkron oynatma:** Oynat / durdur / sar herkese anında yansır. Geç katılan kişi filmin o anki yerinden başlar.
 - **Kayma düzeltme:** Herkesin oynatıcısı sürekli kontrol edilir; küçük farklar oynatma hızı hafifçe değiştirilerek
   fark ettirmeden kapatılır, büyük farklarda doğrudan doğru saniyeye atlanır. Tipik fark < 300 ms.
-- **3 video kaynağı:**
+- **4 video kaynağı:**
   - **YouTube** linki
   - **Doğrudan video linki** (`.mp4`, `.webm`, `.m3u8` HLS yayını)
   - **Yerel dosya:** Herkes aynı filmin kendi kopyasını seçer, sadece oynatma senkronize edilir.
     Dosya hiçbir yere yüklenmez → sunucu masrafı yok, kalite kaybı yok.
+  - **📡 Canlı paylaşım:** Dosya sadece sende var; sen oynatırsın, görüntü ve ses arkadaşlarına doğrudan
+    (WebRTC) gider. Kimsenin dosya seçmesi gerekmez. ([Nasıl çalışır?](#canlı-paylaşım-dosya-sadece-bende))
 - **Paylaşılan altyazı:** Biri **📄 Altyazı yükle** ile `.srt` / `.vtt` yükler, odadaki **herkeste otomatik açılır** — sonradan katılanlar
   ve sayfayı yenileyenler dahil. İsteyen sadece kendi ekranında gizleyebilir. Türkçe karakterli
   (Windows-1254) SRT'ler de doğru açılır. Video değişince altyazı kalkar. YouTube'da oynatıcının kendi CC'si kullanılır.
@@ -222,6 +224,7 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
 | Kaynak | Ne zaman? | Not |
 | --- | --- | --- |
 | **Yerel dosya** | Film/dizi izlemek için en iyisi | Herkeste aynı dosya olmalı. Kimseye yükleme yapılmaz. |
+| **📡 Canlı paylaşım** | Dosya sadece birinde varsa | Video paylaşanın internetinden gider; kalite onun yükleme hızına bağlı. [Ayrıntılar](#canlı-paylaşım-dosya-sadece-bende) |
 | **Doğrudan link** | Videonun `.mp4`/`.webm`/`.m3u8` linki varsa | Sayfa linki değil, dosyanın kendisinin linki olmalı. Dropbox paylaşım linkleri otomatik çevrilir. |
 | **YouTube** | YouTube videoları | Sahibinin "gömülmeye izin verme" dediği videolar oynamaz. |
 
@@ -241,6 +244,36 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
 
 > ⚖️ Telif hakkı korumalı içerikleri izinsiz paylaşmayın. Yerel dosya modunda her kişi kendi kopyasını kullanır;
 > uygulama hiçbir video dosyasını barındırmaz veya dağıtmaz.
+
+## Canlı paylaşım (dosya sadece bende)
+
+**📡 Canlı paylaş** ile bilgisayarındaki videoyu seçersin: video senin tarayıcında oynar, görüntü ve ses odadaki
+herkese **doğrudan** (WebRTC, tarayıcıdan tarayıcıya) gider. İzleyenlerin dosya seçmesi gerekmez, video sunucuya
+yüklenmez.
+
+- **Kontroller ortak:** İzleyenler de oynat / durdur / sar yapabilir (oda sahibi kısıtlamadıysa); istek senin
+  oynatıcına gider, görüntü onlara öyle gelir. Altyazı herkeste yayın gecikmesi (~0.1–0.5 sn) hesaba katılarak çizilir.
+- **Sen sesini kısarsan** sadece senin hoparlörün kısılır; izleyenlere giden ses etkilenmez.
+- **Kalite:** En fazla 720p, izleyen başına ~2.5 Mbit/sn. Video **senin yükleme hızından** gider: 3 izleyen için
+  ~8 Mbit/sn yükleme gerekir. Bağlantı yavaşsa tarayıcı kaliteyi kendiliğinden düşürür.
+- **Sekmeyi kapatma:** Yayın senin sekmenden gider. Sayfayı yenilersen "dosyayı tekrar seç" çıkar, seçince kaldığı
+  yerden devam eder. Ayrılıp 8 sn içinde dönmezsen video herkeste durdurulur; aynı dosyası olan biri
+  **"Dosya bende, ben paylaşayım"** ile yayını devralabilir. Sunucu yeniden başlasa da yayın kesilmez.
+- **Tarayıcı:** Paylaşmak için bilgisayarda **Chrome / Edge** (en iyisi) ya da Firefox. İzlemek her tarayıcıda olur
+  (telefon dahil). Firefox'tan paylaşırken video durmuşken izleyenlere kare gitmez; oynatınca görüntü gelir.
+- **Ses:** Dosyanın sesini senin tarayıcın çalamıyorsa (MKV'lerde AC3/DTS) yayında da ses olmaz; sesi önce
+  [AAC'ye çevir](#hangi-videoyu-nasıl-izleriz).
+- **Bağlantı kurulamıyorsa:** Tarayıcılar birbirini Google/Cloudflare'in ücretsiz STUN sunucularıyla bulur; çoğu ev
+  internetinde yeterlidir. Mobil veri ya da şirket/okul ağlarında doğrudan bağlantı engellenebilir. Bunun için bir
+  TURN sunucusu ekleyin (ör. [Cloudflare Calls TURN](https://developers.cloudflare.com/calls/turn/),
+  [Metered](https://www.metered.ca/stun-turn) ya da kendi `coturn` sunucunuz):
+
+  ```bash
+  TURN_URL=turn:turn.ornek.com:3478,turns:turn.ornek.com:5349
+  TURN_USERNAME=kullanici
+  TURN_CREDENTIAL=sifre
+  # RTC_STUN=stun:stun.ornek.com:3478   # STUN sunucularını değiştirmek için (RTC_STUN=0: kapalı)
+  ```
 
 ## Nasıl çalışıyor?
 
@@ -274,7 +307,8 @@ src/subtitles.js   Dosya adı ayrıştırma, altyazı kodlaması/biçimi, en uyg
 src/audiofix.js    Ses düzeltici: ses biçimini algılama, ffmpeg ile AAC'ye çevirme (parça parça HLS), güvenlik
 public/index.html  Arayüz
 public/app.js      Senkronizasyon, sohbet, oda yönetimi
-public/player.js   Oynatıcı adaptörleri (HTML5 video, HLS, YouTube), altyazı çevirici
+public/player.js   Oynatıcı adaptörleri (HTML5 video, HLS, YouTube, canlı paylaşım izleyicisi), altyazı çevirici
+public/live.js     Canlı paylaşım: videoyu yakalayıp WebRTC ile gönderme / alma
 test/              Sunucu entegrasyon testleri
 ```
 

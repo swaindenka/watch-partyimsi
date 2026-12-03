@@ -107,6 +107,15 @@ function cleanSource(src) {
       const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
       return { id, type: 'file', title, size, hash };
     }
+    case 'live': {
+      // Canlı paylaşım: video paylaşanın tarayıcısından izleyicilere doğrudan (WebRTC) gider; sunucudan geçmez
+      if (!title) return null;
+      const size = Number.isSafeInteger(src.size) && src.size >= 0 ? src.size : null;
+      const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
+      const d = Number(src.duration);
+      const duration = Number.isFinite(d) && d > 0 && d <= LIMITS.maxSeconds ? Math.round(d * 1000) / 1000 : null;
+      return { id, type: 'live', title, size, hash, duration };
+    }
     default:
       return null;
   }
@@ -164,6 +173,14 @@ class Room {
     this.hadSource = false; // sunucu yeniden başladıktan sonra "geri yükleme" sadece hiç video açılmamış odaya yapılır
     this.waitForAll = true; // biri yüklenirken (buffering) odayı otomatik durdur
     this.autoPause = null; // { since, timer } — bekleme yüzünden durdurulduysa
+    this.liveSharerClientId = null; // canlı paylaşımda videoyu yayınlayan sekme (gizli; dışarıya sadece kullanıcı kimliği)
+  }
+
+  /** Canlı paylaşımı yayınlayan kullanıcı (odada değilse null). */
+  get sharer() {
+    if (!this.source || this.source.type !== 'live' || !this.liveSharerClientId) return null;
+    for (const u of this.users.values()) if (u.clientId === this.liveSharerClientId) return u;
+    return null;
   }
 
   /** Sunucu saatine göre videonun şu an olması gereken konumu (saniye). */
@@ -226,6 +243,7 @@ class Room {
       waitForAll: this.waitForAll,
       autoPaused: Boolean(this.autoPause),
       hostId: this.host ? this.host.id : null,
+      sharerId: this.sharer ? this.sharer.id : null,
       users: this.publicUsers(),
     };
   }

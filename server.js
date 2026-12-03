@@ -12,11 +12,26 @@ if (typeof process.loadEnvFile === 'function') {
   }
 }
 
-/** ffmpeg: önce FFMPEG_PATH, sonra npm ile gelen ffmpeg-static, en son sistemdeki ffmpeg. */
+/**
+ * Canlı paylaşım için STUN/TURN sunucuları. Varsayılan: Google ve Cloudflare'in ücretsiz STUN sunucuları.
+ * RTC_STUN=0 STUN'u kapatır (sadece yerel ağ), RTC_STUN=stun:a,stun:b değiştirir.
+ * TURN_URL (+ TURN_USERNAME, TURN_CREDENTIAL): mobil veri / kurumsal ağ gibi doğrudan bağlanılamayan yerler için.
+ */
+function iceServersFromEnv(env = process.env) {
+  if (env.RTC_STUN === undefined && !env.TURN_URL) return undefined;
+  const split = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const list = [];
+  const stun = env.RTC_STUN === undefined ? 'stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478' : env.RTC_STUN;
+  if (stun && stun !== '0') list.push({ urls: split(stun) });
+  if (env.TURN_URL) list.push({ urls: split(env.TURN_URL), username: env.TURN_USERNAME || '', credential: env.TURN_CREDENTIAL || '' });
+  return list;
+}
+
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 
 const watchParty = createApp({
+  iceServers: iceServersFromEnv(),
   subtitles: {
     apiKey: process.env.OPENSUBTITLES_API_KEY,
     username: process.env.OPENSUBTITLES_USERNAME,

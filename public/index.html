@@ -80,6 +80,21 @@
               </div>
             </div>
 
+            <div id="livePrompt" class="overlay" hidden>
+              <div>
+                <div class="big-emoji">📡</div>
+                <p>Bu videoyu <b>sen canlı paylaşıyordun</b>:</p>
+                <p class="file-title" id="liveTitle"></p>
+                <p class="muted small">
+                  Sayfa yenilendiği için dosya tarayıcının belleğinden çıktı. Yayının devam etmesi için aynı dosyayı tekrar seç.
+                </p>
+                <label class="button primary">
+                  Dosyayı tekrar seç
+                  <input type="file" id="liveJoinInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+                </label>
+              </div>
+            </div>
+
             <div id="errorOverlay" class="overlay error-overlay" hidden>
               <div>
                 <div class="big-emoji">⚠️</div>
@@ -106,6 +121,13 @@
                 <span id="audioWarnWhy">Çözüm: dosyanın sesini AAC'ye çevirmek — komut README'de.</span>
               </span>
               <button type="button" class="ghost tiny" id="audioWarnClose" aria-label="Kapat">✕</button>
+            </div>
+            <div id="liveNotice" class="banner live-notice" role="status" hidden>
+              <span id="liveNoticeText"></span>
+              <label class="button tiny" id="liveTakeBtn" title="Aynı dosya sende de varsa yayını sen sürdür" hidden>
+                📁 Dosya bende, ben paylaşayım
+                <input type="file" id="liveTakeInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+              </label>
             </div>
             <div id="floaters" class="floaters" aria-hidden="true"></div>
             <div id="toasts" class="toasts" aria-live="polite"></div>
@@ -152,9 +174,17 @@
               />
               <button type="submit" class="primary">Oynat</button>
             </form>
-            <label class="button" id="fileBtn" title="Bilgisayarındaki bir video dosyasını aç">
+            <label class="button" id="fileBtn" title="Bilgisayarındaki bir video dosyasını aç (herkes kendi kopyasını seçer)">
               📁 Dosya
               <input type="file" id="fileInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+            </label>
+            <label
+              class="button"
+              id="liveBtn"
+              title="Bilgisayarındaki videoyu herkese canlı yayınla: dosyası olmayanlar da izler (video senin internetinden gider)"
+            >
+              📡 Canlı paylaş
+              <input type="file" id="liveInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
             </label>
             <label class="button" id="subBtn" title="Bilgisayarındaki .srt / .vtt altyazıyı odadaki herkese yükle">
               📄 Altyazı yükle
@@ -169,6 +199,7 @@
             <span id="nowPlaying" class="muted"></span>
             <span id="syncInfo" class="muted"></span>
             <span id="audioInfo" class="muted"></span>
+            <span id="liveInfo" class="muted"></span>
             <span id="connInfo" class="conn"></span>
           </div>
         </div>
@@ -287,6 +318,7 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <script src="/player.js"></script>
+    <script src="/live.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

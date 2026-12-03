@@ -3,6 +3,7 @@
 (function () {
   const {
     Html5Player,
+    LivePlayer,
     YouTubePlayer,
     parseSourceInput,
     toVtt,
@@ -12,6 +13,7 @@
     ratioLabel,
     canElementFullscreen,
   } = window.WP;
+  const { LiveBroadcaster, LiveReceiver, canBroadcast } = window.WPLive;
   const $ = (sel) => document.querySelector(sel);
 
   // ------------------------------------------------------------------ ayarlar
@@ -52,6 +54,14 @@
     statusSent: null, // sunucuya en son bildirilen durum
     bufferingSince: 0,
     audioWarned: false,
+    // canlı paylaşım
+    sharerId: null, // yayını yapan kullanıcının kimliği (odadan)
+    liveFile: null, // canlı paylaştığım dosya (sadece paylaşanın sekmesinde)
+    liveRole: null, // 'sharer' | 'viewer' | null
+    broadcaster: null,
+    receiver: null,
+    liveState: null, // izleyicinin bağlantı durumu
+    claimingAt: 0,
   };
 
   const clientId = getClientId();
@@ -175,6 +185,8 @@
       pb: null,
       playerSourceId: null,
       localFile: null,
+      liveFile: null,
+      sharerId: null,
       subtitle: null,
       subtitleHidden: false,
       statusSent: null,
@@ -234,6 +246,7 @@
   function finishJoin(room) {
     applyMeta(room);
     applySource(room.source, room.playback, room.subtitle);
+    if (state.receiver) state.receiver.hello(); // sunucu bağlantımız yenilendiyse yayıncı yeni adresimizi bilsin
   }
 
   function buildRestorePayload() {
@@ -314,6 +327,7 @@
     state.pb = playback;
     reconcile(true);
     if (action === 'autopause') return toast(`⏳ ${by} yükleniyor, bekleniyor…`, 5000);
+    if (action === 'livepause') return toast(`📡 ${by} ayrıldığı için yayın durduruldu.`, 6000);
     if (action === 'autoresume') {
       return toast(gaveUp ? `▶ ${gaveUp} çok uzun sürdü, beklemeden devam` : '▶ Herkes hazır, devam ediyoruz', 4000);
     }
@@ -335,6 +349,12 @@
 
   socket.on('react', ({ emoji, by }) => floatEmoji(emoji, by));
 
+  // Canlı paylaşım bağlantı mesajları (yayıncı ↔ izleyici)
+  socket.on('rtc', ({ from, data } = {}) => {
+    if (state.broadcaster) state.broadcaster.handle(from, data);
+    if (state.receiver) state.receiver.handle(from, data);
+  });
+
   socket.on('replaced', () => {
     state.replaced = true;
     destroyPlayer();
@@ -355,14 +375,19 @@
     if (meta.subtitleLang) state.subtitleLang = meta.subtitleLang;
     if (typeof meta.waitForAll === 'boolean') state.waitForAll = meta.waitForAll;
     state.users = meta.users;
+    state.sharerId = meta.sharerId || null;
     renderUsers();
     renderControls();
+    // Canlı paylaşımda yayıncı değişti / ayrıldı / geri geldi
+    const s = state.source;
+    if (s && s.type === 'live' && state.playerSourceId === s.id) setupLive();
+    renderLiveInfo();
   }
 
   // ------------------------------------------------------------------ oynatıcı yönetimi
 
   function showOverlay(sel) {
-    for (const id of ['#placeholder', '#filePrompt', '#errorOverlay', '#unlockOverlay', '#replacedOverlay']) {
+    for (const id of ['#placeholder', '#filePrompt', '#livePrompt', '#errorOverlay', '#unlockOverlay', '#replacedOverlay']) {
       $(id).hidden = id !== sel;
     }
   }
@@ -374,6 +399,13 @@
   }
 
   function destroyPlayer() {
+    if (state.broadcaster) state.broadcaster.close();
+    if (state.receiver) state.receiver.close();
+    state.broadcaster = null;
+    state.receiver = null;
+    state.liveRole = null;
+    state.liveState = null;
+    $('#liveNotice').hidden = true;
     if (state.player) state.player.destroy();
     state.player = null;
     state.blocked = false;
@@ -391,6 +423,7 @@
     state.source = source;
     state.pb = playback;
     renderNowPlaying();
+    renderUsers(); // durumlar ve canlı paylaşımın yayıncısı videoya göre gösterilir
     setSubtitle(subtitle);
 
     if (!source) {
@@ -399,7 +432,8 @@
       showOverlay('#placeholder');
       return;
     }
-    if (state.player && state.playerSourceId === source.id) {
+    if (state.playerSourceId === source.id && (state.player || source.type === 'live')) {
+      if (source.type === 'live') setupLive();
       reconcile(true);
       return;
     }
@@ -419,8 +453,221 @@
         $('#fileTitle').textContent = `${source.title}${source.size ? ` (${fmtSize(source.size)})` : ''}`;
         showOverlay('#filePrompt');
       }
+    } else if (source.type === 'live') {
+      setupLive();
     }
   }
+
+  // ---- canlı paylaşım
+
+  const rtcIceServers = () => (state.features.rtc && state.features.rtc.iceServers) || [];
+  const sendRtc = (to, data) => socket.connected && socket.emit('rtc', { to, data });
+
+  /**
+   * Canlı paylaşımda bu sekmenin rolünü belirler: yayıncı (dosyayı oynatıp herkese gönderir) ya da izleyici.
+   * Odadaki yayıncı değiştikçe (ayrıldı, sayfayı yeniledi, başkası devraldı) tekrar çağrılır.
+   */
+  function setupLive() {
+    const s = state.source;
+    if (!s || s.type !== 'live' || state.replaced || !state.me) return;
+    const mine = state.sharerId && state.sharerId === state.me.id;
+    const haveFile = fileMatches(state.liveFile, s);
+    if (mine && haveFile) return becomeSharer();
+    if (mine) return showLivePrompt(); // sayfa yenilenmiş: dosya tarayıcının belleğinden çıktı
+    if (!state.sharerId && haveFile) {
+      claimLive(); // sunucu yeniden başlamış ya da yayını devralıyoruz
+      if (state.liveRole === 'sharer') return;
+    }
+    becomeViewer();
+  }
+
+  function claimLive() {
+    const s = state.source;
+    if (!s || Date.now() - state.claimingAt < 4000) return;
+    state.claimingAt = Date.now();
+    socket.emit('live:claim', { sourceId: s.id }, (res) => {
+      state.claimingAt = 0;
+      if (res && res.error) toast(`⚠️ ${res.error}`, 6000);
+    });
+  }
+
+  function becomeSharer() {
+    const s = state.source;
+    if (state.liveRole === 'sharer' && state.player && state.playerSourceId === s.id) return;
+    destroyPlayer();
+    state.playerSourceId = s.id;
+    state.liveRole = 'sharer';
+    createPlayer(Html5Player, { file: state.liveFile }); // hazır olunca yayın başlar (startBroadcast)
+  }
+
+  function showLivePrompt() {
+    const s = state.source;
+    if (state.liveRole === 'prompt') return;
+    destroyPlayer();
+    state.playerSourceId = s.id;
+    state.liveRole = 'prompt';
+    $('#liveTitle').textContent = `${s.title}${s.size ? ` (${fmtSize(s.size)})` : ''}`;
+    showOverlay('#livePrompt');
+  }
+
+  function becomeViewer() {
+    const s = state.source;
+    if (state.liveRole !== 'viewer' || !state.player || state.playerSourceId !== s.id) {
+      destroyPlayer();
+      state.playerSourceId = s.id;
+      state.liveRole = 'viewer';
+      createPlayer(LivePlayer, {});
+      const player = state.player;
+      state.receiver = new LiveReceiver({
+        sourceId: s.id,
+        iceServers: rtcIceServers(),
+        send: sendRtc,
+        onStream: (stream) => {
+          if (state.player !== player) return;
+          player.attachStream(stream);
+          state.lastPlayAttempt = 0;
+          keepLivePlaying(player);
+        },
+        onState: (st) => {
+          if (state.player !== player) return;
+          state.liveState = st;
+          player.setLinked(st === 'connected');
+          renderLiveInfo();
+        },
+      });
+      player.video.addEventListener('resize', renderLiveInfo); // ilk kare geldi
+      state.liveState = 'waiting';
+      state.lastDrift = null; // senkron farkı yayıncının oynatıcısında ölçülür
+      $('#syncInfo').textContent = '';
+    }
+    state.receiver.connect(state.sharerId);
+    renderLiveInfo();
+  }
+
+
+  /** Yayıncı: video hazır olunca yakalayıp izleyicilere göndermeye başla. */
+  function startBroadcast(player) {
+    const s = state.source;
+    if (state.broadcaster || !player.video) return;
+    try {
+      state.broadcaster = new LiveBroadcaster({
+        video: player.video,
+        sourceId: s.id,
+        iceServers: rtcIceServers(),
+        send: sendRtc,
+        onChange: renderLiveInfo,
+        onConnected: () => {
+          // Video durmuşsa yeni izleyiciye bir kare gitsin (yoksa siyah ekran görür)
+          const p = state.player;
+          if (p === player && p.video.paused) p.seek(p.getTime());
+        },
+      });
+    } catch (err) {
+      showError(`Bu tarayıcı videoyu canlı paylaşamıyor (${err.message}). Bilgisayarda Chrome, Edge ya da Firefox deneyin.`);
+      return;
+    }
+    if (player.setMonitorAudio && state.broadcaster.monitorAudio) player.setMonitorAudio(state.broadcaster.monitorAudio);
+    // Bekleyen izleyiciler bağlansın
+    state.broadcaster.announce(state.users.filter((u) => u.id !== state.me.id).map((u) => u.id));
+    renderLiveInfo();
+  }
+
+  /** İzleyici: canlı akış hep oynamalı (oda durmuşken paylaşanın durdurduğu kare görünür). */
+  function keepLivePlaying(p) {
+    const v = p.video;
+    if (!v.srcObject || !v.paused || state.blocked) return;
+    const now = performance.now();
+    if (now - state.lastPlayAttempt < 1500) return;
+    state.lastPlayAttempt = now;
+    p.playStream().catch((err) => {
+      if (err && err.name === 'NotAllowedError' && state.player === p) {
+        state.blocked = true;
+        showOverlay('#unlockOverlay');
+      }
+    });
+  }
+
+  /** İzleyicinin oynat / durdur / sarma isteği: odaya gider, yayıncının oynatıcısı uygular. */
+  function requestPlayback(action, t) {
+    if (!state.pb) return;
+    if (!canControl()) return denyControl();
+    const playing = state.pb.playing;
+    if (action === 'play' && playing) return;
+    if (action === 'pause' && !playing) return;
+    const time = action === 'seek' ? t : expectedTime();
+    state.pb = { playing: action === 'seek' ? playing : action === 'play', time, updatedAt: serverNow() };
+    emit(action, { time });
+    reconcile(true);
+  }
+
+  const liveSupported = canBroadcast();
+
+  /** Durum satırı ve oynatıcı üstündeki canlı paylaşım bilgisi. */
+  function renderLiveInfo() {
+    const s = state.source;
+    const info = $('#liveInfo');
+    const notice = $('#liveNotice');
+    if (!s || s.type !== 'live') {
+      info.textContent = '';
+      notice.hidden = true;
+      return;
+    }
+    const sharer = state.users.find((u) => u.id === state.sharerId);
+    if (state.liveRole === 'sharer') {
+      const b = state.broadcaster;
+      const others = Math.max(0, state.users.length - 1);
+      info.textContent = b
+        ? `📡 Canlı yayındasın · ${b.viewerCount}/${others} izleyici bağlı · bu sekmeyi kapatma`
+        : '📡 yayın hazırlanıyor…';
+      info.className = 'muted good';
+      notice.hidden = true;
+      return;
+    }
+    if (state.liveRole === 'prompt') {
+      info.textContent = '📡 yayın durdu: dosyayı tekrar seç';
+      info.className = 'muted warn';
+      notice.hidden = true;
+      return;
+    }
+    const st = state.liveState;
+    const p = state.player;
+    let text = '';
+    if (!state.sharerId || !sharer) {
+      text = '📡 Paylaşan kişi odada değil; geri gelip dosyasını seçince yayın devam eder.';
+    } else if (st === 'connecting') {
+      text = `📡 ${sharer.name} ile bağlantı kuruluyor…`;
+    } else if (st === 'slow') {
+      text =
+        `📡 ${sharer.name} ile bağlantı kurulamıyor. Mobil veri ya da şirket/okul ağlarında doğrudan bağlantı engellenebilir; ` +
+        'başka bir ağ deneyin (kalıcı çözüm için README: TURN).';
+    } else if (st === 'failed') {
+      text = `📡 ${sharer.name} ile bağlantı koptu, yeniden bağlanılıyor…`;
+    } else if (st === 'connected' && p && p.video && !p.video.videoWidth) {
+      // Bazı tarayıcılar (Firefox) video durmuşken kare göndermez
+      text = `📡 ${sharer.name} ile bağlandın. Görüntü video oynatılınca gelecek.`;
+    }
+    $('#liveNoticeText').textContent = text;
+    // Yayıncı yokken dosyası olan biri yayını devralabilir
+    $('#liveTakeBtn').hidden = Boolean(state.sharerId) || !canControl() || !liveSupported;
+    notice.hidden = !text;
+    const delay = p && p.kind === 'live' && st === 'connected' ? p.latency : null;
+    info.textContent = st === 'connected' ? `📡 ${sharer ? sharer.name : ''} canlı yayınlıyor · ~${(delay || 0).toFixed(1)} sn gecikme` : '';
+    info.className = 'muted good';
+  }
+
+  // Yayın gecikmesini ölç (altyazı bu kadar geriden çizilir)
+  setInterval(async () => {
+    const p = state.player;
+    const r = state.receiver;
+    if (!p || p.kind !== 'live' || !r) return;
+    try {
+      const d = await r.measureDelay();
+      if (d != null && state.player === p) p.latency = Math.min(2, Math.max(0.05, p.latency * 0.6 + d * 0.4));
+    } catch {
+      /* istatistik alınamadı */
+    }
+    renderLiveInfo();
+  }, 3000);
 
   // ---- paylaşılan altyazı
 
@@ -436,7 +683,7 @@
   /** Odadaki altyazıyı (varsa) yerel oynatıcıya uygular; oynatıcı sonradan hazır olursa onReady tekrar çağırır. */
   function applySubtitleToPlayer() {
     const p = state.player;
-    if (!p || p.kind !== 'html5' || !p.ready) return;
+    if (!p || !p.video || !p.ready) return;
     const sub = state.subtitle;
     if (sub && sub.sourceId === state.playerSourceId) {
       const syncKey = JSON.stringify(sub.sync || null);
@@ -484,6 +731,7 @@
     const player = new Klass($('#playerHost'), {
       onReady: () => {
         if (state.player !== player) return;
+        if (state.liveRole === 'sharer') startBroadcast(player);
         applySubtitleToPlayer();
         applyExternalAudio();
         reconcile(true);
@@ -493,6 +741,11 @@
       onPause: () => state.player === player && onLocalPause(),
       onSeek: () => state.player === player && onLocalSeek(),
       onError: (text) => state.player === player && showError(text),
+      // Canlı paylaşım izleyicisi (LivePlayer): zaman ve oynatma odadan okunur, istekler odaya gider
+      roomTime: () => expectedTime(),
+      roomPlaying: () => Boolean(state.pb && state.pb.playing),
+      sourceDuration: () => (state.source && state.source.duration) || 0,
+      request: (action, t) => state.player === player && requestPlayback(action, t),
     });
     state.player = player;
     if (player.video) {
@@ -552,6 +805,7 @@
   function reconcile(force) {
     const p = state.player;
     const pb = state.pb;
+    if (p && p.kind === 'live') return keepLivePlaying(p); // konumu yayıncının oynatıcısı tutar
     if (!p || !p.ready || !pb) return;
     // Kullanıcının başlattığı sarma bitmeden düzeltme yapma: bitince (seeked) zaten herkese yayılacak
     if (p.userSeekInProgress()) return;
@@ -667,6 +921,77 @@
     emit('source', { type: 'file', title: file.name, size: file.size, hash });
   });
 
+  /** Dosyanın süresini öğren (aynı zamanda tarayıcının dosyayı açabildiğini doğrular). */
+  function probeDuration(file) {
+    return new Promise((resolve, reject) => {
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.muted = true;
+      const url = URL.createObjectURL(file);
+      let timer = null;
+      const done = (fnc, val) => {
+        clearTimeout(timer);
+        v.removeAttribute('src');
+        v.load();
+        URL.revokeObjectURL(url);
+        fnc(val);
+      };
+      timer = setTimeout(() => done(resolve, null), 15000);
+      v.addEventListener('loadedmetadata', () => done(resolve, Number.isFinite(v.duration) ? v.duration : null));
+      v.addEventListener('error', () =>
+        done(reject, new Error('Tarayıcın bu dosyayı açamıyor (biçimi desteklenmiyor). MP4 ya da WebM bir dosya deneyin.'))
+      );
+      v.src = url;
+    });
+  }
+
+  /** Canlı paylaşım: dosyayı ben oynatırım, görüntü ve ses odadaki herkese doğrudan gider. */
+  $('#liveInput').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!canControl()) return denyControl();
+    if (!liveSupported) return toast('⚠️ Bu tarayıcı canlı paylaşım yapamıyor. Bilgisayarda Chrome, Edge ya da Firefox kullanın.', 6000);
+    let duration = null;
+    try {
+      duration = await probeDuration(file);
+    } catch (err) {
+      return toast(`⚠️ ${err.message}`, 7000);
+    }
+    let hash = null;
+    try {
+      hash = await openSubtitlesHash(file); // altyazı aramasına yardım eder
+    } catch {
+      /* hash olmadan da isimle aranır */
+    }
+    state.liveFile = file;
+    emit('source', { type: 'live', title: file.name, size: file.size, hash, duration });
+  });
+
+  /** Canlı paylaşımı sürdür: sayfayı yenileyen yayıncı ya da yayıncı yokken dosyası olan biri. */
+  async function resumeLive(file) {
+    const s = state.source;
+    if (!file || !s || s.type !== 'live') return;
+    if (!fileMatches(file, s)) {
+      return toast(`⚠️ Seçtiğin dosya (${file.name}) yayındakiyle (${s.title}) aynı değil.`, 7000);
+    }
+    state.liveFile = file;
+    if (state.sharerId && state.sharerId === state.me.id) return setupLive();
+    if (!canControl()) return denyControl();
+    state.claimingAt = 0;
+    claimLive(); // onaylanınca oda bilgisi gelir, setupLive yayıncı yapar
+  }
+  $('#liveJoinInput').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    resumeLive(file);
+  });
+  $('#liveTakeInput').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    resumeLive(file);
+  });
+
   $('#fileJoinInput').addEventListener('change', (e) => {
     const file = e.target.files[0];
     e.target.value = '';
@@ -746,6 +1071,9 @@
     for (const el of $('#sourceForm').elements) el.disabled = !allowed;
     $('#fileInput').disabled = !allowed;
     $('#fileBtn').classList.toggle('disabled', !allowed);
+    $('#liveBtn').hidden = !liveSupported; // telefonlarda (iPhone/Android) video yakalanamıyor
+    $('#liveInput').disabled = !allowed;
+    $('#liveBtn').classList.toggle('disabled', !allowed);
     $('#waitWrap').hidden = !isHost();
     $('#waitToggle').checked = state.waitForAll;
     renderSubtitleControls();
@@ -770,6 +1098,9 @@
       const status = document.createElement('span');
       status.className = `ustatus ${st.cls}`;
       status.textContent = st.text;
+      if (state.source && state.source.type === 'live' && u.id === state.sharerId) {
+        status.textContent = `📡 yayıncı${st.text ? ` · ${st.text}` : ''}`;
+      }
       info.append(name, status);
       li.append(avatar, info);
       if (u.isHost) {
@@ -868,7 +1199,15 @@
 
   function renderNowPlaying() {
     const s = state.source;
-    const label = !s ? '' : s.type === 'youtube' ? '▶️ YouTube' : s.type === 'file' ? '📁 Yerel dosya' : '🔗 Link';
+    const label = !s
+      ? ''
+      : s.type === 'youtube'
+        ? '▶️ YouTube'
+        : s.type === 'file'
+          ? '📁 Yerel dosya'
+          : s.type === 'live'
+            ? '📡 Canlı paylaşım'
+            : '🔗 Link';
     $('#nowPlaying').textContent = s ? `${label}: ${s.title}` : '';
   }
 
@@ -1209,9 +1548,11 @@
     if (!state.source) return 'idle';
     if (state.playerError) return 'error';
     const p = state.player;
-    if (!p) return state.source.type === 'file' ? 'needs-file' : 'loading';
+    if (!p) return state.source.type === 'file' || state.liveRole === 'prompt' ? 'needs-file' : 'loading';
     if (!p.ready) return 'loading';
     if (state.blocked) return 'blocked';
+    // Canlı izleyici: bağlantı yokken "yükleniyor" (odayı durdurmaz; yayın gelmezse beklemenin anlamı yok)
+    if (p.kind === 'live') return p.linked ? 'ready' : 'loading';
     if (p.isBuffering()) return 'buffering';
     return 'ready';
   }
@@ -1249,7 +1590,7 @@
   /** Video birkaç saniye oynadıktan sonra sesin gerçekten çözülüp çözülmediğine bakar. */
   function checkAudio() {
     const p = state.player;
-    if (!p || p.kind !== 'html5' || p.audioChecked || !p.ready || p.isPaused() || p.isBuffering()) return;
+    if (!p || !p.video || p.audioChecked || !p.ready || p.isPaused() || p.isBuffering()) return;
     // Sunucu bu videonun sesini kontrol ediyor/çeviriyorsa erken uyarı verme
     const a = state.source && state.source.audio;
     if (p.hasExternalAudio() || (a && ['probing', 'queued', 'working', 'ready'].includes(a.state))) return;
@@ -1260,7 +1601,15 @@
       state.audioWarned = true;
       // Neden çözülemediğini açıkla: yerel dosya mı, sunucu mu çeviremedi?
       let why = "Çözüm: dosyanın sesini AAC'ye çevirmek — komut README'de.";
-      if (state.source && state.source.type === 'file') {
+      if (p.kind === 'live') {
+        why =
+          "Paylaşan kişinin tarayıcısı bu videonun sesini çözemiyor, bu yüzden ses yayına girmiyor. Paylaşan kişi dosyanın " +
+          "sesini README'deki ffmpeg komutuyla AAC'ye çevirip tekrar paylaşmalı.";
+      } else if (state.source && state.source.type === 'live') {
+        why =
+          "Tarayıcın bu dosyanın sesini çözemiyor, bu yüzden izleyicilere de ses gitmiyor. Dosyanın sesini README'deki " +
+          "ffmpeg komutuyla bir kez AAC'ye çevirip tekrar paylaş.";
+      } else if (state.source && state.source.type === 'file') {
         why =
           'Ses düzeltici şimdilik sadece link ile açılan videolarda çalışıyor; yerel dosyanın sesini README\'deki ' +
           'ffmpeg komutuyla bir kez AAC\'ye çevirin.';
@@ -1448,7 +1797,7 @@
   /** Kontroller sadece kendi (HTML5) oynatıcımızda; YouTube kendi kontrollerini kullanır. */
   function html5Player() {
     const p = state.player;
-    return p && p.kind === 'html5' ? p : null;
+    return p && (p.kind === 'html5' || p.kind === 'live') ? p : null;
   }
 
   function togglePlay() {
