@@ -14,6 +14,9 @@ const LIMITS = Object.freeze({
   subtitleLabel: 100,
 });
 
+/** İstemcinin bildirdiği oynatıcı durumu (izleyenler listesinde gösterilir). */
+const STATUSES = new Set(['idle', 'loading', 'buffering', 'ready', 'needs-file', 'blocked', 'error']);
+
 const REACTIONS = Object.freeze(['😂', '😱', '❤️', '👏', '🔥', '😢', '👀', '🍿']);
 
 const ROOM_ID_RE = /^[a-z0-9]{4,32}$/;
@@ -104,6 +107,15 @@ function cleanSource(src) {
       const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
       return { id, type: 'file', title, size, hash };
     }
+    case 'live': {
+      // Canlı paylaşım: video paylaşanın tarayıcısından izleyicilere doğrudan (WebRTC) gider; sunucudan geçmez
+      if (!title) return null;
+      const size = Number.isSafeInteger(src.size) && src.size >= 0 ? src.size : null;
+      const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
+      const d = Number(src.duration);
+      const duration = Number.isFinite(d) && d > 0 && d <= LIMITS.maxSeconds ? Math.round(d * 1000) / 1000 : null;
+      return { id, type: 'live', title, size, hash, duration };
+    }
     default:
       return null;
   }
@@ -122,6 +134,26 @@ function cleanSubtitle(payload) {
   return { vtt, label: cleanText(payload.label, LIMITS.subtitleLabel) || 'Altyazı' };
 }
 
+/**
+ * Altyazı zamanlaması: video_zamanı = altyazı_zamanı * ratio + offset.
+ * anchor: son "bu replik şu an söyleniyor" eşlemesi (FPS farkını iki noktadan bulmak için).
+ */
+function cleanSubtitleSync(p) {
+  if (!p || typeof p !== 'object') return null;
+  const offset = Number(p.offset);
+  const ratio = p.ratio == null ? 1 : Number(p.ratio);
+  if (!Number.isFinite(offset) || Math.abs(offset) > 3600) return null;
+  if (!Number.isFinite(ratio) || ratio < 0.9 || ratio > 1.1) return null;
+  let anchor = null;
+  if (p.anchor && typeof p.anchor === 'object') {
+    const video = Number(p.anchor.video);
+    const cue = Number(p.anchor.cue);
+    const ok = (n) => Number.isFinite(n) && n >= 0 && n <= LIMITS.maxSeconds;
+    if (ok(video) && ok(cue)) anchor = { video: Math.round(video * 1000) / 1000, cue: Math.round(cue * 1000) / 1000 };
+  }
+  return { offset: Math.round(offset * 1000) / 1000, ratio: Math.round(ratio * 1e7) / 1e7, anchor };
+}
+
 class Room {
   constructor(id, { subtitleLang = 'tr' } = {}) {
     this.id = id;
@@ -137,6 +169,18 @@ class Room {
     this.messages = [];
     this.hostGraceTimer = null;
     this.cleanupTimer = null;
+    this.createdAt = Date.now();
+    this.hadSource = false; // sunucu yeniden başladıktan sonra "geri yükleme" sadece hiç video açılmamış odaya yapılır
+    this.waitForAll = true; // biri yüklenirken (buffering) odayı otomatik durdur
+    this.autoPause = null; // { since, timer } — bekleme yüzünden durdurulduysa
+    this.liveSharerClientId = null; // canlı paylaşımda videoyu yayınlayan sekme (gizli; dışarıya sadece kullanıcı kimliği)
+  }
+
+  /** Canlı paylaşımı yayınlayan kullanıcı (odada değilse null). */
+  get sharer() {
+    if (!this.source || this.source.type !== 'live' || !this.liveSharerClientId) return null;
+    for (const u of this.users.values()) if (u.clientId === this.liveSharerClientId) return u;
+    return null;
   }
 
   /** Sunucu saatine göre videonun şu an olması gereken konumu (saniye). */
@@ -179,7 +223,14 @@ class Room {
     for (const u of this.users.values()) {
       if (seen.has(u.id)) continue;
       seen.add(u.id);
-      list.push({ id: u.id, name: u.name, isHost: this.isHost(u) });
+      list.push({
+        id: u.id,
+        name: u.name,
+        isHost: this.isHost(u),
+        status: u.status || 'idle',
+        drift: u.drift ?? null,
+        noAudio: Boolean(u.noAudio),
+      });
     }
     return list;
   }
@@ -189,7 +240,10 @@ class Room {
       id: this.id,
       controlMode: this.controlMode,
       subtitleLang: this.subtitleLang,
+      waitForAll: this.waitForAll,
+      autoPaused: Boolean(this.autoPause),
       hostId: this.host ? this.host.id : null,
+      sharerId: this.sharer ? this.sharer.id : null,
       users: this.publicUsers(),
     };
   }
@@ -226,6 +280,7 @@ function allowRate(user, bucket, max, windowMs) {
 }
 
 module.exports = {
+  STATUSES,
   LIMITS,
   REACTIONS,
   Room,
@@ -237,5 +292,6 @@ module.exports = {
   cleanTime,
   cleanSource,
   cleanSubtitle,
+  cleanSubtitleSync,
   allowRate,
 };

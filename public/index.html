@@ -47,6 +47,7 @@
             <input type="checkbox" id="hostOnlyToggle" /> <span>Sadece ben kontrol edeyim</span>
           </label>
           <span id="modeBadge" class="badge" hidden>🔒 Kontrol oda sahibinde</span>
+          <button id="settingsBtn" class="ghost" title="Ayarlar ve klavye kısayolları">⚙️</button>
           <button id="leaveBtn" class="ghost">Ayrıl</button>
         </div>
       </header>
@@ -79,6 +80,21 @@
               </div>
             </div>
 
+            <div id="livePrompt" class="overlay" hidden>
+              <div>
+                <div class="big-emoji">📡</div>
+                <p>Bu videoyu <b>sen canlı paylaşıyordun</b>:</p>
+                <p class="file-title" id="liveTitle"></p>
+                <p class="muted small">
+                  Sayfa yenilendiği için dosya tarayıcının belleğinden çıktı. Yayının devam etmesi için aynı dosyayı tekrar seç.
+                </p>
+                <label class="button primary">
+                  Dosyayı tekrar seç
+                  <input type="file" id="liveJoinInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+                </label>
+              </div>
+            </div>
+
             <div id="errorOverlay" class="overlay error-overlay" hidden>
               <div>
                 <div class="big-emoji">⚠️</div>
@@ -99,9 +115,53 @@
               </div>
             </div>
 
+            <div id="audioWarn" class="banner" role="alert" hidden>
+              <span>
+                🔇 <b>Bu videonun sesi tarayıcında çalınamıyor</b> (MKV'lerde sık görülen AC3/E-AC3/DTS ses olabilir).
+                <span id="audioWarnWhy">Çözüm: dosyanın sesini AAC'ye çevirmek — komut README'de.</span>
+              </span>
+              <button type="button" class="ghost tiny" id="audioWarnClose" aria-label="Kapat">✕</button>
+            </div>
+            <div id="liveNotice" class="banner live-notice" role="status" hidden>
+              <span id="liveNoticeText"></span>
+              <label class="button tiny" id="liveTakeBtn" title="Aynı dosya sende de varsa yayını sen sürdür" hidden>
+                📁 Dosya bende, ben paylaşayım
+                <input type="file" id="liveTakeInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+              </label>
+            </div>
             <div id="floaters" class="floaters" aria-hidden="true"></div>
             <div id="toasts" class="toasts" aria-live="polite"></div>
-            <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)">⛶</button>
+            <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)" hidden>⛶</button>
+
+            <div id="spinner" class="spinner" hidden></div>
+
+            <!-- Kendi oynatıcı kontrollerimiz (YouTube'da YouTube'un kendi kontrolleri kullanılır) -->
+            <div id="controls" class="controls" hidden>
+              <div id="seekBar" class="seek" role="slider" aria-label="Zaman çubuğu">
+                <div id="seekBuffered" class="seek-buffered"></div>
+                <div id="seekPlayed" class="seek-played"></div>
+                <div id="seekThumb" class="seek-thumb"></div>
+                <div id="seekTip" class="seek-tip" hidden>0:00</div>
+              </div>
+              <div class="ctrl-row">
+                <button type="button" id="cPlay" class="cbtn" title="Oynat (K)"></button>
+                <button type="button" id="cBack" class="cbtn" title="10 sn geri (←)"></button>
+                <button type="button" id="cFwd" class="cbtn" title="10 sn ileri (→)"></button>
+                <div class="vol">
+                  <button type="button" id="cMute" class="cbtn" title="Sesi kapat / aç (M)"></button>
+                  <input type="range" id="cVol" min="0" max="1" step="0.05" aria-label="Ses seviyesi" />
+                </div>
+                <span id="cTime" class="ctime">0:00 / 0:00</span>
+                <span class="cspacer"></span>
+                <button type="button" id="cChat" class="cbtn" title="Sohbete yaz (Enter)" hidden></button>
+                <button type="button" id="cSubs" class="cbtn" title="Altyazıyı gizle / göster (C)" hidden></button>
+                <button type="button" id="cFull" class="cbtn" title="Tam ekran (F)"></button>
+              </div>
+            </div>
+
+            <form id="fsChat" class="fs-chat" hidden>
+              <input id="fsChatInput" placeholder="Mesaj yaz, Enter ile gönder (Esc: kapat)" maxlength="500" autocomplete="off" />
+            </form>
           </div>
 
           <div class="sourcebar" id="sourceBar">
@@ -114,21 +174,32 @@
               />
               <button type="submit" class="primary">Oynat</button>
             </form>
-            <label class="button" id="fileBtn" title="Bilgisayarındaki bir video dosyasını aç">
+            <label class="button" id="fileBtn" title="Bilgisayarındaki bir video dosyasını aç (herkes kendi kopyasını seçer)">
               📁 Dosya
               <input type="file" id="fileInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+            </label>
+            <label
+              class="button"
+              id="liveBtn"
+              title="Bilgisayarındaki videoyu herkese canlı yayınla: dosyası olmayanlar da izler (video senin internetinden gider)"
+            >
+              📡 Canlı paylaş
+              <input type="file" id="liveInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
             </label>
             <label class="button" id="subBtn" title="Bilgisayarındaki .srt / .vtt altyazıyı odadaki herkese yükle">
               📄 Altyazı yükle
               <input type="file" id="subInput" accept=".srt,.vtt,text/vtt" hidden />
             </label>
             <button type="button" id="subSearchBtn" title="OpenSubtitles'ta altyazı ara" hidden>🔎 Altyazı bul</button>
+            <button type="button" id="subSyncBtn" title="Altyazı konuşmayla uyuşmuyorsa ayarla" hidden>⏱ Zamanlama</button>
             <button type="button" id="subToggleBtn" class="ghost" title="Sadece kendi ekranında" hidden>🙈 Altyazıyı gizle</button>
           </div>
 
           <div class="statusline">
             <span id="nowPlaying" class="muted"></span>
             <span id="syncInfo" class="muted"></span>
+            <span id="audioInfo" class="muted"></span>
+            <span id="liveInfo" class="muted"></span>
             <span id="connInfo" class="conn"></span>
           </div>
         </div>
@@ -179,8 +250,75 @@
       </p>
     </dialog>
 
+    <!-- ============================== AYARLAR ============================== -->
+    <dialog id="settingsDialog" class="subs-dialog">
+      <div class="dialog-head">
+        <h2>⚙️ Ayarlar</h2>
+        <button type="button" class="ghost tiny" id="settingsCloseBtn" aria-label="Kapat">✕</button>
+      </div>
+
+      <div id="waitWrap" class="setting" hidden>
+        <label class="toggle">
+          <input type="checkbox" id="waitToggle" />
+          <span><b>Yavaş olanı bekle</b> <span class="muted">(oda ayarı)</span></span>
+        </label>
+        <p class="muted small">Birinin videosu takılırsa oda otomatik durur, o yüklenince devam eder (en fazla 20 sn beklenir).</p>
+      </div>
+
+      <div class="setting">
+        <label class="row-label" for="subSize"><b>Altyazı boyutu</b> <span class="muted">(sadece sende)</span></label>
+        <select id="subSize">
+          <option value="s">Küçük</option>
+          <option value="m">Normal</option>
+          <option value="l">Büyük</option>
+          <option value="xl">Çok büyük</option>
+        </select>
+      </div>
+
+      <div class="setting">
+        <b>Klavye kısayolları</b>
+        <ul class="shortcuts muted small">
+          <li><kbd>Boşluk</kbd> / <kbd>K</kbd> oynat / durdur</li>
+          <li><kbd>←</kbd> <kbd>→</kbd> 10 sn geri / ileri</li>
+          <li><kbd>F</kbd> tam ekran · <kbd>M</kbd> sesi kapat/aç · <kbd>C</kbd> altyazıyı gizle/göster</li>
+          <li><kbd>Enter</kbd> tam ekrandayken sohbete yaz</li>
+          <li>Videoya tıkla: oynat/durdur · çift tıkla: tam ekran</li>
+        </ul>
+      </div>
+    </dialog>
+
+    <!-- ============================== ALTYAZI ZAMANLAMASI ============================== -->
+    <dialog id="syncDialog" class="subs-dialog">
+      <div class="dialog-head">
+        <h2>⏱ Altyazı zamanlaması</h2>
+        <button type="button" class="ghost tiny" id="syncCloseBtn" aria-label="Kapat">✕</button>
+      </div>
+      <p id="syncStatus" class="sync-status"></p>
+
+      <div class="sync-nudge">
+        <button type="button" data-nudge="-5">−5 sn</button>
+        <button type="button" data-nudge="-0.5">−0.5 sn</button>
+        <button type="button" data-nudge="0.5">+0.5 sn</button>
+        <button type="button" data-nudge="5">+5 sn</button>
+        <button type="button" id="syncResetBtn" class="ghost">Sıfırla</button>
+      </div>
+      <p class="muted small">
+        Altyazı konuşmadan <b>önce</b> çıkıyorsa <b>+</b>, konuşmadan <b>sonra</b> çıkıyorsa <b>−</b> bas.
+        Ayar odadaki herkese uygulanır.
+      </p>
+
+      <h3>🎯 En hassası: duyduğun repliği seç</h3>
+      <p class="muted small">Bir replik başladığı anda videoyu durdur, sonra aşağıdan o repliğe tıkla.</p>
+      <ul id="syncCues" class="sync-cues"></ul>
+      <p class="muted small">
+        Başta uyup ilerledikçe yine kayıyorsa (FPS farkı): en az 5 dakika sonra bir kez daha repliğe tıkla, hız farkı da
+        otomatik düzeltilir.
+      </p>
+    </dialog>
+
     <script src="/socket.io/socket.io.js"></script>
     <script src="/player.js"></script>
+    <script src="/live.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

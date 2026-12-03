@@ -284,3 +284,42 @@ test('altyazı doğrulaması ve yetki kontrolü', async () => {
   assert.equal((await call(a, 'subtitle', { label: 'ali.srt', vtt })).ok, true);
   assert.equal(wp.rooms.get('test10').subtitle.label, 'ali.srt');
 });
+
+test('altyazı zamanlaması herkese uygulanır, doğrulanır ve yeni altyazıda sıfırlanır', async () => {
+  const vtt = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nmerhaba\n';
+  const { s: a } = await joined('test11', 'Ali', 'client-ali-11');
+  const { s: b } = await joined('test11', 'Banu', 'client-banu-11');
+  await call(a, 'source', { type: 'url', url: 'https://example.com/film.mp4' });
+  const subForB = next(b, 'subtitle');
+  await call(a, 'subtitle', { label: 'a.srt', vtt });
+  const { subtitle } = await subForB;
+  assert.deepEqual(subtitle.sync, { offset: 0, ratio: 1, anchor: null });
+
+  const syncForB = next(b, 'subtitleSync');
+  const ok = await call(a, 'subtitle:sync', { subtitleId: subtitle.id, offset: 2.5004, ratio: 24000 / 1001 / 25, anchor: { video: 100, cue: 97.5 } });
+  assert.equal(ok.ok, true);
+  const got = await syncForB;
+  assert.equal(got.subtitleId, subtitle.id);
+  assert.equal(got.by, 'Ali');
+  assert.equal(got.sync.offset, 2.5);
+  assert.ok(Math.abs(got.sync.ratio - 0.959041) < 1e-6);
+  assert.deepEqual(got.sync.anchor, { video: 100, cue: 97.5 });
+
+  // geç katılan güncel zamanlamayı alır
+  const { res } = await joined('test11', 'Cem', 'client-cem-11');
+  assert.equal(res.room.subtitle.sync.offset, 2.5);
+
+  // doğrulama
+  assert.ok((await call(a, 'subtitle:sync', { subtitleId: 'yanlis', offset: 1 })).error);
+  assert.ok((await call(a, 'subtitle:sync', { subtitleId: subtitle.id, offset: 99999 })).error);
+  assert.ok((await call(a, 'subtitle:sync', { subtitleId: subtitle.id, offset: 1, ratio: 2 })).error);
+  assert.ok((await call(a, 'subtitle:sync', { subtitleId: subtitle.id, offset: 'abc' })).error);
+
+  // sadece oda sahibi modunda Banu ayarlayamaz
+  await call(a, 'mode', { mode: 'host' });
+  assert.match((await call(b, 'subtitle:sync', { subtitleId: subtitle.id, offset: 1 })).error, /oda sahibi/);
+
+  // yeni altyazı yüklenince zamanlama sıfırlanır
+  await call(a, 'subtitle', { label: 'b.srt', vtt });
+  assert.deepEqual(wp.rooms.get('test11').subtitle.sync, { offset: 0, ratio: 1, anchor: null });
+});
