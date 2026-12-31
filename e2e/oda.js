@@ -14,7 +14,7 @@ suite(async ({ check, join, wait, restartApp }) => {
   await A.click('#settingsBtn');
   await A.fill('#roomPassword', 'mısır 42');
   await A.click('#passwordForm button[type=submit]');
-  await wait(B, () => window.__wp.state.password === 'mısır 42');
+  for (const p of [A, B]) await wait(p, () => window.__wp.state.password === 'mısır 42');
   check(/mısır 42/.test(await A.textContent('#passwordInfo')), 'şifre kondu, odadakiler görüyor');
   await A.click('#settingsCloseBtn');
 

@@ -164,6 +164,8 @@ const soundLevel = async () => {
       });
     }
     check(true, `izleyiciler dosya seçmeden görüntüyü aldı (video durmuşken de ilk kare geldi)`, `${Date.now() - t0} ms`);
+    // İşlemci doluyken WebRTC görüntüyü kısa süre küçültür (oran korunur); tam boyuta çıkmasını bekle
+    await wf(B, () => window.__wp.state.player.video.videoWidth === 480).catch(() => {});
     let b = await ev(B, viewerProbe);
     check(b.w === 480 && b.h === 270, 'Banu: görüntü boyutu doğru', `${b.w}x${b.h}`);
     check(b.audioTracks === 1, 'Banu: ses parçası geldi', b.audioTracks);

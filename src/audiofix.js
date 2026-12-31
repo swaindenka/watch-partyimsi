@@ -363,13 +363,28 @@ function createAudioFixer(opts = {}) {
     return job;
   }
 
+  let trash = 0;
+  /**
+   * Klasörü arka planda sil. Önce adı değiştirilir: aynı video hemen yeniden açılırsa yeni çeviri aynı adla klasör
+   * açar, süren silme onu da silmemeli.
+   */
+  function discard(dir) {
+    const old = `${dir}.sil-${++trash}`;
+    try {
+      fs.renameSync(dir, old);
+    } catch {
+      return; // klasör yok
+    }
+    fs.rm(old, { recursive: true, force: true }, () => {});
+  }
+
   /** Diskte en fazla maxJobs çeviri tut: en uzun süredir kullanılmayan (ve çalışmayan) silinir. */
   function evict() {
     while (jobs.size >= maxJobs) {
       const old = [...jobs.values()].filter((j) => j.state !== 'working').sort((a, b) => a.lastUsed - b.lastUsed)[0];
       if (!old) break;
       jobs.delete(old.key);
-      fs.rm(old.dir, { recursive: true, force: true }, () => {});
+      discard(old.dir);
     }
   }
 
@@ -385,7 +400,7 @@ function createAudioFixer(opts = {}) {
       job.state = 'cancelled';
       if (job.proc) job.proc.kill('SIGKILL');
       jobs.delete(job.key);
-      fs.rm(job.dir, { recursive: true, force: true }, () => {});
+      discard(job.dir);
       changed = true;
     }
     if (changed) runNext();

@@ -513,12 +513,21 @@
       if (v.paused || v.seeking || this.extAhead) {
         if (!a.paused) a.pause();
         if (!this.extAhead && a.readyState >= 1 && Math.abs(a.currentTime - t) > 0.05) a.currentTime = t; // hazır beklesin
+        this.extSeekAt = 0;
         return;
       }
       if (a.readyState < 1) return; // henüz yüklenmedi
       const d = a.currentTime - t; // + : ses önde
-      if (Math.abs(d) > 0.25) {
-        a.currentTime = t;
+      // Bazı ses çıkışları (Bluetooth) her atlamadan sonra geç başlar. Atlayınca sonucu bekle; ikinci atlamadan sonra da
+      // gerideyse geride kalınan süreyi öğren ve o kadar ileriden başlat. Yoksa ses sürekli atlayıp kesilir.
+      const sinceSeek = this.extSeekAt ? performance.now() - this.extSeekAt : Infinity;
+      if (Math.abs(d) > 0.25 && sinceSeek < 1200) {
+        if (a.playbackRate !== v.playbackRate) a.playbackRate = v.playbackRate;
+      } else if (Math.abs(d) > 0.25) {
+        this.extTries = sinceSeek < 4000 ? this.extTries + 1 : 0;
+        if (this.extTries >= 2) this.extLead = Math.min(2, Math.max(0, this.extLead - d));
+        this.extSeekAt = performance.now();
+        a.currentTime = t + this.extLead;
         a.playbackRate = v.playbackRate;
       } else if (Math.abs(d) > 0.02) {
         // küçük farkı hızla kapat (perde korunur, duyulmaz)
@@ -532,6 +541,9 @@
     _detachExternalAudio() {
       clearInterval(this.extTimer);
       this.extTimer = null;
+      this.extSeekAt = 0; // son düzeltme atlamasının zamanı (0: yok)
+      this.extTries = 0; // art arda kaçıncı düzeltme
+      this.extLead = 0; // ses çıkışının başlama gecikmesi (sn)
       if (this.extHls) this.extHls.destroy();
       this.extHls = null;
       if (this.extLocal) this.extLocal.close();

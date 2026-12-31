@@ -209,8 +209,8 @@ export class LocalAudio {
 
   append({ data, start, pre }) {
     return this.op((sb) => {
+      sb.abort(); // ayrıştırıcıyı ve pencereyi sıfırla: önceki parça "açık" kaldıysa kaydırma değiştirilemez
       sb.timestampOffset = start - pre;
-      sb.appendWindowStart = 0;
       sb.appendWindowEnd = start + CHUNK;
       sb.appendWindowStart = start;
       sb.appendBuffer(data);

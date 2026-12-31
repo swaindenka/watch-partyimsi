@@ -73,7 +73,7 @@ export function renderAudioInfo(p) {
   const local = p && p.extLocal;
   if (local) {
     text = `🔊 ses bu cihazda düzeltiliyor${local.codec ? ` (${local.codec.toUpperCase()})` : ''}`;
-    if (!local.started) text = '🔊 ses düzeltici hazırlanıyor (ilk seferde ~10 MB iner)…';
+    if (!local.started) text = '🔊 ses düzeltici hazırlanıyor (ilk seferde ~12 MB iner)…';
     else if (ahead) text = '🔇 bu kısmın sesi hazırlanıyor…';
     cls = ahead ? 'warn' : 'muted';
   }

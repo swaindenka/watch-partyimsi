@@ -33,6 +33,12 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
   çubuğunun altında kalmaz. (YouTube videolarında YouTube'un kendi kontrolleri kullanılır.)
   **iPhone'da** tam ekran düğmesi videonun kendi tam ekranını açar; altyazı ve zamanlaması orada da görünür
   (sohbet balonları görünmez). YouTube videolarında iPhone'da YouTube'un kendi tam ekran düğmesi kullanılır.
+- **📜 Oynatma listesi:** Link ya da birden fazla dosya ekle; video bitince 6 sn geri sayımla sıradaki açılır. Birden
+  fazla bölüm seçersen doğru sırada (2 < 10) dizilir. Canlı paylaşılacak dosyalar da listeye girer.
+- **🎙️ Sesli sohbet:** Odadakiler doğrudan (WebRTC) konuşur, en fazla 8 kişi. Kulaklık önerilir.
+- **🔐 Oda şifresi ve 🚪 çıkarma:** Oda sahibi şifre koyabilir, birini odadan çıkarabilir.
+- **🎞️ Dosyadaki altyazılar:** MKV'nin içindeki metin altyazılar (SRT, ASS) listelenir, tek tıkla herkese yüklenir.
+- **📱 Telefon:** İzlerken ekran kapanmaz; "Ana ekrana ekle" ile uygulama gibi açılır.
 - **Sohbet + emoji tepkileri**, tam ekranda da balon olarak görünür; tam ekrandayken <kbd>Enter</kbd> ile yazılır.
 - **Oda sahibi (👑) kontrolleri:** "Sadece ben kontrol edeyim" modu, sahipliği başkasına devretme.
   Sahip sayfayı yenilerse yetkisini kaybetmez.
@@ -41,10 +47,11 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 - **Yavaş olanı bekle:** Birinin videosu takılırsa oda otomatik durur, o yüklenince herkes kaldığı yerden devam eder
   (en fazla 20 sn beklenir, sonra onsuz devam edilir). ⚙️ Ayarlar'dan kapatılabilir.
 - **Sunucu yeniden başlarsa film kaldığı yerden sürer:** Render uyuyup uyanırsa ya da yeni sürüm yüklenirse,
-  izleyenlerin tarayıcısı odayı (video, konum, altyazı ve zamanlaması) otomatik geri kurar; oynatıcı yeniden yüklenmez.
+  izleyenlerin tarayıcısı odayı (video, konum, altyazı, liste, sohbet, şifre, sahiplik ve ayarlar) otomatik geri kurar;
+  oynatıcı yeniden yüklenmez.
 - **🔊 Ses düzeltici:** Film dosyalarındaki AC3 / E-AC3 (DDP5.1) / DTS / TrueHD ses Chrome ve Firefox'ta çalmaz,
   video sessiz oynar. Link ile açılan videolarda sunucu bunu fark edip **sesi AAC'ye çevirir** ve videoya kilitli
-  çaldırır; film beklemeden başlar. ([Ayrıntılar](#videonun-sesi-çıkmıyorsa))
+  çaldırır; film beklemeden başlar. **Yerel dosyalarda ve canlı paylaşımda** aynı işi tarayıcın yapar. ([Ayrıntılar](#videonun-sesi-çıkmıyorsa))
 - **"Ses çalınamıyor" uyarısı:** Video sessiz oynuyorsa (MKV'lerdeki AC3/DTS ses tarayıcıda çalmaz) nedenini ve
   çözümünü söyler.
 - **Kaldığın yerden devam:** Bir filmi/bölümü yeniden açınca "Kaldığın yer: 34:12 — devam et" önerilir.
@@ -54,7 +61,7 @@ Biri durdurursa herkeste durur, biri ileri sararsa herkes oraya atlar; yanında 
 
 ## Hızlı başlangıç
 
-Gereken: [Node.js](https://nodejs.org) 18 veya üstü.
+Gereken: [Node.js](https://nodejs.org) 22 veya üstü.
 
 ```bash
 npm install
@@ -83,8 +90,7 @@ Bu özellik isteğe bağlıdır; ayarlanmazsa uygulama altyazısız (elle yükle
    ```
 
    Kullanıcı adı/şifre isteğe bağlı görünse de **önerilir**: altyazı indirmek için giriş gerekebilir ve günlük
-   indirme hakkını artırır. (`.env` dosyası git'e eklenmez; `.env` okuma Node 20.12+ ister, daha eskisinde
-   bu değişkenleri terminalde tanımla.)
+   indirme hakkını artırır. (`.env` dosyası git'e eklenmez.)
 4. `npm start` — açılışta şu iki satırı görmelisin (Render'da: *Logs* sekmesi):
 
    ```
@@ -167,8 +173,15 @@ Bilinmesi gerekenler:
 - **Ses kontrol edilemezse** sebebi sohbete yazılır (ör. "Video sunucusu erişimi reddetti (403)", "Link videoya
   değil bir web sayfasına gidiyor"). Ayrıntı sunucu günlüğünde `🔊 Ses kontrolü başarısız: …` satırında ve
   `/healthz` adresinde `audioFix.lastCheck` altında görünür (linkin kendisi yazılmaz).
-- **Yerel dosyalarda** henüz otomatik değil (dosya sunucuya gitmediği için). Şimdilik sesi aşağıdaki ffmpeg
-  komutuyla bir kez çevirin; tarayıcıda çevirme yol haritasında.
+
+**Yerel dosyalarda ve canlı paylaşımda** dosya sunucuya gitmediği için sesi **tarayıcın** çevirir (ffmpeg.wasm):
+
+- Dosya açılınca ses biçimine bakılır; tarayıcı çalamıyorsa izlenen yerin çevresi 30 saniyelik parçalarla çevrilir.
+  Bilgisayarda bir parça genelde 1-2 saniye sürer, film beklemeden başlar.
+- Düzeltici ilk seferde bir kez iner (~12 MB) ve tarayıcıda saklanır. Dosyan hiçbir yere gönderilmez.
+- Canlı paylaşımda düzeltilen ses izleyicilere de gider.
+- Chrome, Edge ve Firefox'ta (bilgisayar) çalışır. Çok eski ya da yavaş cihazda ses geriden gelirse aşağıdaki ffmpeg
+  komutuyla dosyayı bir kez çevirmek daha rahattır.
 
 ## Altyazı konuşmayla uyuşmuyorsa
 
@@ -217,7 +230,7 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
 
 > Odalar sunucu belleğinde tutulur; uygulamayı **tek kopya (instance)** olarak çalıştır.
 > Sunucu yeniden başlarsa (Render'ın uyuması, yeni sürüm) odadakilerin tarayıcısı odayı otomatik geri kurar;
-> sadece sohbet geçmişi kaybolur.
+> herkes aynı anda çıkmışsa oda sıfırlanır.
 
 ## Hangi videoyu nasıl izleriz?
 
@@ -231,8 +244,8 @@ Bilgisayarın açık olduğu sürece çalışır. (Alternatif: `ngrok http 3000`
 **Format ipuçları:**
 
 - En sorunsuz format: **MP4 (H.264 video + AAC ses)**.
-- `.mkv` dosyalarında ses genelde AC3/DTS olur ve tarayıcıda **sessiz** oynar. **Link** ile açılanlarda sunucu bunu
-  otomatik düzeltir ([yukarıda](#videonun-sesi-çıkmıyorsa)). **Yerel dosyalarda** sesi AAC'ye çevirmek
+- `.mkv` dosyalarında ses genelde AC3/DTS olur ve tarayıcıda **sessiz** oynar. Uygulama bunu
+  otomatik düzeltir ([yukarıda](#videonun-sesi-çıkmıyorsa)). İstersen sesi kendin bir kez AAC'ye çevirebilirsin
   (görüntüye dokunmadan, birkaç dakika sürer):
 
   ```bash
@@ -254,26 +267,35 @@ yüklenmez.
 - **Kontroller ortak:** İzleyenler de oynat / durdur / sar yapabilir (oda sahibi kısıtlamadıysa); istek senin
   oynatıcına gider, görüntü onlara öyle gelir. Altyazı herkeste yayın gecikmesi (~0.1–0.5 sn) hesaba katılarak çizilir.
 - **Sen sesini kısarsan** sadece senin hoparlörün kısılır; izleyenlere giden ses etkilenmez.
-- **Kalite:** En fazla 720p, izleyen başına ~2.5 Mbit/sn. Video **senin yükleme hızından** gider: 3 izleyen için
-  ~8 Mbit/sn yükleme gerekir. Bağlantı yavaşsa tarayıcı kaliteyi kendiliğinden düşürür.
+- **Kalite:** Durum satırından seçilir: 480p (1 Mbit/sn), 720p (2,5 — varsayılan), 1080p (6) ya da orijinal boyut (12).
+  Bunlar izleyen başınadır ve **senin yükleme hızından** gider: 720p'de 3 izleyen için ~8 Mbit/sn gerekir. Bağlantı yavaşsa tarayıcı kaliteyi kendiliğinden düşürür.
 - **Sekmeyi kapatma:** Yayın senin sekmenden gider. Sayfayı yenilersen "dosyayı tekrar seç" çıkar, seçince kaldığı
   yerden devam eder. Ayrılıp 8 sn içinde dönmezsen video herkeste durdurulur; aynı dosyası olan biri
   **"Dosya bende, ben paylaşayım"** ile yayını devralabilir. Sunucu yeniden başlasa da yayın kesilmez.
 - **Tarayıcı:** Paylaşmak için bilgisayarda **Chrome / Edge** (en iyisi) ya da Firefox. İzlemek her tarayıcıda olur
   (telefon dahil). Firefox'tan paylaşırken video durmuşken izleyenlere kare gitmez; oynatınca görüntü gelir.
-- **Ses:** Dosyanın sesini senin tarayıcın çalamıyorsa (MKV'lerde AC3/DTS) yayında da ses olmaz; sesi önce
-  [AAC'ye çevir](#hangi-videoyu-nasıl-izleriz).
+- **Ses:** Dosyanın sesini tarayıcın çalamıyorsa (MKV'lerde AC3/DTS) ses bilgisayarında çevrilip yayına verilir.
 - **Bağlantı kurulamıyorsa:** Tarayıcılar birbirini Google/Cloudflare'in ücretsiz STUN sunucularıyla bulur; çoğu ev
   internetinde yeterlidir. Mobil veri ya da şirket/okul ağlarında doğrudan bağlantı engellenebilir. Bunun için bir
-  TURN sunucusu ekleyin (ör. [Cloudflare Calls TURN](https://developers.cloudflare.com/calls/turn/),
-  [Metered](https://www.metered.ca/stun-turn) ya da kendi `coturn` sunucunuz):
+  [TURN sunucusu ekleyin](#bağlantı-kurulamıyorsa-turn).
+
+## Bağlantı kurulamıyorsa: TURN
+
+TURN, iki tarayıcı birbirine doğrudan ulaşamadığında görüntüyü ve sesi aktaran ara sunucudur (canlı paylaşım ve sesli
+sohbet için). Bir hesap açıp bilgilerini ortam değişkeni olarak girmeniz gerekir; üç yoldan biri yeterli:
+
+- **Cloudflare:** Panelde *Realtime → TURN* bölümünden bir anahtar oluşturun, `CLOUDFLARE_TURN_KEY_ID` ve
+  `CLOUDFLARE_TURN_API_TOKEN` değişkenlerini girin. Tarayıcılara sadece kısa ömürlü şifre gider.
+- **Kendi coturn sunucunuz** (`use-auth-secret`): `TURN_URL` ve `TURN_SECRET`.
+- **Sabit kullanıcı adı/şifre veren hizmetler** (ör. [Metered](https://www.metered.ca/stun-turn)):
 
   ```bash
   TURN_URL=turn:turn.ornek.com:3478,turns:turn.ornek.com:5349
   TURN_USERNAME=kullanici
   TURN_CREDENTIAL=sifre
-  # RTC_STUN=stun:stun.ornek.com:3478   # STUN sunucularını değiştirmek için (RTC_STUN=0: kapalı)
   ```
+
+STUN sunucularını değiştirmek için `RTC_STUN=stun:stun.ornek.com:3478` (`RTC_STUN=0`: kapalı).
 
 ## Nasıl çalışıyor?
 
@@ -302,14 +324,21 @@ yüklenmez.
 server.js          Giriş noktası (PORT ortam değişkeni, varsayılan 3000)
 src/app.js         Express + Socket.IO: oda olayları, yetki, sahiplik devri
 src/rooms.js       Oda modeli ve girdi doğrulama
+src/queue.js       Oynatma listesi
+src/voice.js       Sesli sohbet: kim katıldı, bağlantı mesajlarını aktarma
+src/limits.js      Kötüye kullanım sınırları (oda açma, istek hızı)
+src/ice.js         STUN / TURN ayarları
+src/web.js         Güvenlik başlıkları, sıkıştırma, dış paket dosyaları
 src/opensubtitles.js  OpenSubtitles REST API istemcisi (giriş, arama, indirme, önbellek)
 src/subtitles.js   Dosya adı ayrıştırma, altyazı kodlaması/biçimi, en uygun altyazıyı sıralama
 src/audiofix.js    Ses düzeltici: ses biçimini algılama, ffmpeg ile AAC'ye çevirme (parça parça HLS), güvenlik
 public/index.html  Arayüz
-public/app.js      Senkronizasyon, sohbet, oda yönetimi
+public/js/         Arayüz modülleri (main.js giriş; playback.js senkron, live-share.js canlı paylaşım, queue.js liste,
+                   voice.js sesli sohbet, local-audio.js yerel ses düzeltme, media-file.js MKV/MP4 okuyucu…)
 public/player.js   Oynatıcı adaptörleri (HTML5 video, HLS, YouTube, canlı paylaşım izleyicisi), altyazı çevirici
 public/live.js     Canlı paylaşım: videoyu yakalayıp WebRTC ile gönderme / alma
-test/              Sunucu entegrasyon testleri
+test/              Sunucu testleri
+e2e/               Tarayıcı testleri (gerçek Chromium ile çok kişilik senaryolar)
 ```
 
 ## Test
@@ -318,10 +347,21 @@ test/              Sunucu entegrasyon testleri
 npm test
 ```
 
+Tarayıcı testleri (ilk seferde bir kez `npx playwright install chromium`):
+
+```bash
+npm run test:e2e
+```
+
+Tek takım: `npm run test:e2e -- liste`. İkisi de her pull request'te GitHub Actions ile çalışır.
+
 ## Yol haritası (fikirler)
 
-- 🎙️ Sesli / görüntülü sohbet (WebRTC) — şimdilik yanında Discord açmak en pratiği
-- 📺 Oynatma listesi: bölüm bitince sıradakine otomatik geçme
-- 🔊 Yerel dosyalarda da sesi tarayıcıda (ffmpeg.wasm) otomatik çevirme
-- 🔐 Şifreli odalar
+- 📷 Görüntülü sohbet
+- 🗣️ Yerel dosyada ses dili seçme (dublaj / orijinal)
 - 🗄️ Redis ile kalıcı odalar ve birden fazla sunucu
+
+## Lisanslar
+
+Uygulamanın kodu MIT. Tarayıcıdaki ses düzeltici [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm) çekirdeği
+(`@ffmpeg/core`) **GPL-2.0-or-later** lisanslıdır ve ayrı bir dosya olarak sunulur; değiştirilmeden npm paketinden gelir.
