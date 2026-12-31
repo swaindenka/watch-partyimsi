@@ -16,9 +16,15 @@
 (function (global) {
   'use strict';
 
-  const VIDEO_MAX_BITRATE = 2_500_000; // izleyici başına (paylaşanın yükleme hızından gider)
   const AUDIO_MAX_BITRATE = 192_000;
-  const TARGET_HEIGHT = 720; // daha büyük videolar 720p'ye küçültülür (her izleyici için ayrı kodlanır; işlemciyi korur)
+  // Yayın kalitesi. bitrate izleyici başınadır (paylaşanın yükleme hızından gider); daha büyük videolar height'a
+  // küçültülür (her izleyici için ayrı kodlanır; işlemciyi korur).
+  const QUALITIES = {
+    dusuk: { height: 480, bitrate: 1_000_000, fps: 30 },
+    normal: { height: 720, bitrate: 2_500_000, fps: 30 },
+    yuksek: { height: 1080, bitrate: 6_000_000, fps: 60 },
+    orijinal: { height: Infinity, bitrate: 12_000_000, fps: 60 },
+  };
 
   function canBroadcast() {
     if (typeof RTCPeerConnection === 'undefined' || typeof HTMLMediaElement === 'undefined') return false;
@@ -54,6 +60,7 @@
      * @param {object} o
      * @param {HTMLVideoElement} o.video  Paylaşanın oynattığı video
      * @param {string} o.sourceId
+     * @param {'dusuk'|'normal'|'yuksek'|'orijinal'} [o.quality]
      * @param {RTCIceServer[]} o.iceServers
      * @param {(to: string, data: object) => void} o.send
      * @param {() => void} [o.onChange]     İzleyici bağlantıları değişti
@@ -62,6 +69,7 @@
     constructor(o) {
       this.o = o;
       this.sourceId = o.sourceId;
+      this.quality = QUALITIES[o.quality] || QUALITIES.normal;
       this.peers = new Map(); // pid -> { pc, to, n, pending: [] }
       this.seq = 0;
       this.closed = false;
@@ -151,18 +159,30 @@
       }
     }
 
-    /** Kaliteyi sınırla: en fazla 720p/30, izleyici başına ~2.5 Mbit/sn görüntü + 192 kbit/sn stereo ses. */
+    /** İzleyici başına yaklaşık yükleme hızı (Mbit/sn). */
+    get uploadMbps() {
+      return (this.quality.bitrate + AUDIO_MAX_BITRATE) / 1e6;
+    }
+
+    /** Yayın sürerken kaliteyi değiştir (bağlantılar yeniden kurulmaz). */
+    setQuality(name) {
+      this.quality = QUALITIES[name] || QUALITIES.normal;
+      for (const p of this.peers.values()) if (p.pc.connectionState === 'connected') this._tune(p.pc);
+    }
+
+    /** Kaliteyi sınırla (varsayılan 720p, izleyici başına ~2.5 Mbit/sn görüntü + 192 kbit/sn stereo ses). */
     async _tune(pc) {
       const v = this.o.video;
-      const scale = v.videoHeight > TARGET_HEIGHT ? v.videoHeight / TARGET_HEIGHT : 1;
+      const q = this.quality;
+      const scale = v.videoHeight > q.height ? v.videoHeight / q.height : 1;
       for (const sender of pc.getSenders()) {
         if (!sender.track) continue;
         const p = sender.getParameters();
         if (!p.encodings || !p.encodings.length) p.encodings = [{}];
         if (sender.track.kind === 'video') {
-          p.encodings[0].maxBitrate = VIDEO_MAX_BITRATE;
+          p.encodings[0].maxBitrate = q.bitrate;
           p.encodings[0].scaleResolutionDownBy = scale;
-          p.encodings[0].maxFramerate = 30;
+          p.encodings[0].maxFramerate = q.fps;
         } else {
           p.encodings[0].maxBitrate = AUDIO_MAX_BITRATE;
         }

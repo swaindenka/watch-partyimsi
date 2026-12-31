@@ -12,6 +12,9 @@ import {
 import { renderControls, renderUsers } from './people.js';
 import { applyExternalAudio } from './audio.js';
 import { renderMessages, appendMessage, renderReactions, floatEmoji } from './chat.js';
+import { setQueue, showUpNext } from './queue.js';
+import { leaveVoice, rejoinVoice, syncVoicePeers, renderVoice, voiceState } from './voice.js';
+import './device.js';
 import './sources.js';
 import './controls.js';
 
@@ -59,6 +62,7 @@ function enterRoom(code) {
   state.roomId = code;
   state.name = readName();
   state.replaced = false;
+  state.password = sessionStorage.getItem(`wp:pw:${code}`); // sayfa yenilenince tekrar sorulmasın
   history.replaceState(null, '', `/r/${code}`);
   showRoom();
   if (socket.connected) sendJoin();
@@ -78,6 +82,7 @@ $('#joinForm').addEventListener('submit', (e) => {
 });
 
 $('#leaveBtn').addEventListener('click', () => {
+  leaveVoice();
   socket.emit('leave');
   resetRoomState();
   history.replaceState(null, '', '/');
@@ -87,7 +92,10 @@ $('#leaveBtn').addEventListener('click', () => {
 });
 
 function resetRoomState() {
+  leaveVoice();
+  showUpNext(null);
   destroyPlayer();
+  setQueue([]);
   Object.assign(state, {
     roomId: null,
     me: null,
@@ -96,9 +104,11 @@ function resetRoomState() {
     source: null,
     pb: null,
     playerSourceId: null,
-    localFile: null,
-    liveFile: null,
     sharerId: null,
+    sharerHash: null,
+    hostHash: null,
+    password: null,
+    messages: [],
     subtitle: null,
     subtitleHidden: false,
     statusSent: null,
@@ -129,14 +139,19 @@ socket.on('connect_error', () => setConn('● sunucuya ulaşılamıyor…', 'bad
 function sendJoin() {
   if (state.joining) return;
   state.joining = true;
-  socket.emit('join', { roomId: state.roomId, name: state.name, clientId }, (res) => {
+  socket.emit('join', { roomId: state.roomId, name: state.name, clientId, password: state.password || undefined }, (res) => {
     state.joining = false;
+    if (res && res.needPassword) return askPassword(res.error);
     if (!res || res.error) {
       resetRoomState();
       showHome((res && res.error) || 'Odaya katılınamadı.');
       return;
     }
+    // Sunucu yeniden başlamış ama bizde odanın son hâli var: odayı geri kur (sahibi, kilidi, listesi ve sohbetiyle)
+    const restore = state.me && (res.created || (res.restorable && state.bootId !== res.bootId)) ? buildRestorePayload() : null;
+    state.bootId = res.bootId;
     state.me = res.you;
+    if (!restore) setPassword(res.password);
     state.statusSent = null; // yeni bağlantıda durumu yeniden bildir
     // Kabaca saat farkı (syncClock daha hassasını hesaplar)
     if (!Number.isFinite(state.clockRtt)) state.clockOffset = res.room.serverNow - Date.now();
@@ -146,16 +161,64 @@ function sendJoin() {
     renderLanguageOptions();
     renderMessages(res.messages || []);
 
-    // Sunucu yeniden başlamış (oda boş ve yeni) ama bizde izlenen bir şey var: odayı geri kur
-    if (res.created && !res.room.source && state.source) {
-      socket.emit('restore', buildRestorePayload(), (r) => finishJoin((r && r.room) || res.room));
+    if (restore) {
+      socket.emit('restore', restore, (r) => {
+        if (r && r.ok) {
+          setPassword(r.password);
+          renderMessages(r.messages || []);
+        }
+        finishJoin((r && r.room) || res.room);
+      });
       return;
     }
     finishJoin(res.room);
   });
 }
 
+/** Şifreli oda: şifreyi sor, doğruysa kaldığı yerden katıl. */
+function askPassword(message) {
+  $('#passwordAskText').textContent = message || 'Bu oda şifreli.';
+  $('#passwordAsk').value = '';
+  if (!$('#passwordDialog').open) $('#passwordDialog').showModal();
+}
+$('#passwordAskForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const value = $('#passwordAsk').value.trim();
+  if (!value) return;
+  state.password = value;
+  $('#passwordDialog').close('gir');
+  sendJoin();
+});
+$('#passwordAskCancel').addEventListener('click', () => $('#passwordDialog').close());
+$('#passwordDialog').addEventListener('close', () => {
+  const entered = $('#passwordDialog').returnValue === 'gir';
+  $('#passwordDialog').returnValue = '';
+  if (entered) return;
+  resetRoomState();
+  showHome();
+});
+
+function setPassword(password) {
+  state.password = password || null;
+  if (!state.roomId) return;
+  if (password) sessionStorage.setItem(`wp:pw:${state.roomId}`, password);
+  else sessionStorage.removeItem(`wp:pw:${state.roomId}`);
+}
+socket.on('password', ({ password }) => {
+  setPassword(password);
+  renderControls();
+});
+
+// Oda sahibi çıkardı ya da (sunucu yeniden başlayınca) şifre gerekiyor
+socket.on('kicked', ({ error, needPassword } = {}) => {
+  if (needPassword) return askPassword(error);
+  resetRoomState();
+  showHome(error);
+});
+
 function finishJoin(room) {
+  rejoinVoice();
+  setQueue(room.queue);
   applyMeta(room);
   applySource(room.source, room.playback, room.subtitle);
   if (state.receiver) state.receiver.hello(); // sunucu bağlantımız yenilendiyse yayıncı yeni adresimizi bilsin
@@ -168,6 +231,13 @@ function buildRestorePayload() {
   const time = p && p.ready ? p.getTime() : expectedTime();
   const sub = state.subtitle;
   return {
+    hostHash: state.hostHash,
+    sharerHash: state.sharerHash,
+    controlMode: state.controlMode,
+    waitForAll: state.waitForAll,
+    password: state.password,
+    queue: state.queue,
+    messages: state.messages,
     source: state.source,
     playback: { playing: Boolean(pb.playing), time },
     subtitleLang: state.subtitleLang,
@@ -202,7 +272,9 @@ setInterval(() => socket.connected && syncClock(), 30_000);
 socket.on('room', applyMeta);
 
 socket.on('source', ({ source, playback, by, byId }) => {
-  if (state.me && byId !== state.me.id) toast(`🎬 ${by} yeni video açtı`);
+  showUpNext(null);
+  if (!by) toast(`🎬 Sıradaki video: ${source.title}`);
+  else if (state.me && byId !== state.me.id) toast(`🎬 ${by} yeni video açtı`);
   applySource(source, playback, null); // yeni videoda altyazı sıfırlanır
 });
 
@@ -232,6 +304,10 @@ socket.on('subtitleSync', ({ subtitleId, sync, by, byId }) => {
 
 socket.on('restored', (room) => {
   toast('♻️ Sunucu yeniden başlamıştı, oda kaldığı yerden geri yüklendi.', 5000);
+  setPassword(room.password);
+  renderMessages(room.messages || []);
+  setQueue(room.queue);
+  applyMeta(room);
   applySource(room.source, room.playback, room.subtitle);
 });
 
@@ -283,6 +359,8 @@ $('#resumeHereBtn').addEventListener('click', () => {
 
 function applyMeta(meta) {
   state.hostId = meta.hostId;
+  state.hostHash = meta.hostHash || null;
+  state.sharerHash = meta.sharerHash || state.sharerHash;
   state.controlMode = meta.controlMode;
   if (meta.subtitleLang) state.subtitleLang = meta.subtitleLang;
   if (typeof meta.waitForAll === 'boolean') state.waitForAll = meta.waitForAll;
@@ -290,6 +368,7 @@ function applyMeta(meta) {
   state.sharerId = meta.sharerId || null;
   renderUsers();
   renderControls();
+  syncVoicePeers();
   // Canlı paylaşımda yayıncı değişti / ayrıldı / geri geldi
   const s = state.source;
   if (s && s.type === 'live' && state.playerSourceId === s.id) setupLive();
@@ -298,5 +377,6 @@ function applyMeta(meta) {
 
 // ------------------------------------------------------------------ başlat
 initHome();
+renderVoice();
 // Test/hata ayıklama için
-window.__wp = { state, socket, expectedTime };
+window.__wp = { state, socket, expectedTime, voice: voiceState };

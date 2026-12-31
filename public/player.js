@@ -6,7 +6,7 @@
  *   getTime(), getDuration(), isPaused(), isBuffering(), setRate(r), destroy()
  *   ready (bool), kind ('html5' | 'youtube'), supportsRate (bool)
  * Kullanıcının kendi yaptığı işlemler callback'lerle bildirilir:
- *   onReady, onPlay, onPause, onSeek, onError
+ *   onReady, onPlay, onPause, onSeek, onEnded, onError
  * Programatik seek'ler (senkronizasyon için yapılanlar) onSeek tetiklemez.
  */
 (function (global) {
@@ -300,6 +300,7 @@
       });
       on('play', () => this.cb.onPlay && this.cb.onPlay());
       on('pause', () => this.cb.onPause && this.cb.onPause());
+      on('ended', () => this.cb.onEnded && this.cb.onEnded());
       on('seeked', () => {
         const internal = this._isInternalPosition();
         this.internalSeekTarget = null;
@@ -719,7 +720,7 @@
   class LivePlayer extends Html5Player {
     constructor(container, cb) {
       // Video öğesinin kendi oynat/durdur/sarma olayları kullanıcı işlemi değildir (canlı akış hep oynar)
-      super(container, { ...cb, onPlay: null, onPause: null, onSeek: null });
+      super(container, { ...cb, onPlay: null, onPause: null, onSeek: null, onEnded: null });
       this.kind = 'live';
       this.supportsRate = false;
       this.stream = null;
@@ -866,6 +867,7 @@
       } else if (s === YT_PAUSED || s === YT_ENDED) {
         this.wantPlaying = false;
         this.cb.onPause && this.cb.onPause();
+        if (s === YT_ENDED && this.cb.onEnded) this.cb.onEnded();
       }
     }
 

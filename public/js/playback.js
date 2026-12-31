@@ -8,6 +8,8 @@ import {
   fmtTime,
   fmtSize,
   showOverlay,
+  localFiles,
+  fileFor,
   showError,
   expectedTime,
   emit,
@@ -71,16 +73,17 @@ export function applySource(source, playback, subtitle) {
 
   destroyPlayer();
   state.playerSourceId = source.id;
+  state.statusSent = null; // yeni videonun durumu hemen bildirilsin
 
   if (source.type === 'youtube') {
     createPlayer(YouTubePlayer, { videoId: source.videoId });
   } else if (source.type === 'url') {
     createPlayer(Html5Player, { url: source.url });
   } else if (source.type === 'file') {
-    if (fileMatches(state.localFile, source)) {
-      createPlayer(Html5Player, { file: state.localFile });
+    const file = fileFor(localFiles, source);
+    if (file) {
+      createPlayer(Html5Player, { file });
     } else {
-      state.localFile = null;
       $('#fileTitle').textContent = `${source.title}${source.size ? ` (${fmtSize(source.size)})` : ''}`;
       showOverlay('#filePrompt');
     }
@@ -108,6 +111,7 @@ export function createPlayer(Klass, src) {
     onPlay: () => state.player === player && onLocalPlay(),
     onPause: () => state.player === player && onLocalPause(),
     onSeek: () => state.player === player && onLocalSeek(),
+    onEnded: () => state.player === player && onLocalEnded(),
     onError: (text) => state.player === player && showError(text),
     // Canlı paylaşım izleyicisi (LivePlayer): zaman ve oynatma odadan okunur, istekler odaya gider
     roomTime: () => expectedTime(),
@@ -238,6 +242,11 @@ function onLocalPause() {
   emit('pause', { time: t });
 }
 
+/** Video bitti: listede sıradaki varsa sunucu geri sayımı başlatır. */
+function onLocalEnded() {
+  if (state.source && canControl()) socket.emit('ended', { sourceId: state.source.id });
+}
+
 function onLocalSeek() {
   if (!state.pb) return;
   const t = state.player.getTime();
@@ -290,7 +299,7 @@ function reportStatus() {
     now - last.at > 15000;
   if (!due) return;
   state.statusSent = { status, drift, noAudio, at: now };
-  socket.emit('status', { status, drift, noAudio });
+  socket.emit('status', { status, drift, noAudio, sourceId: state.source ? state.source.id : null });
 }
 
 // ------------------------------------------------------------------ kaldığın yerden devam

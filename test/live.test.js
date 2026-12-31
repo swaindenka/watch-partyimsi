@@ -15,7 +15,7 @@ let wp;
 let url;
 const sockets = [];
 before(async () => {
-  wp = createApp({ iceServers: [{ urls: ['stun:stun.example.org:3478'] }], liveGraceMs: 400 });
+  wp = createApp({ ice: { servers: [{ urls: ['stun:stun.example.org:3478'] }] }, liveGraceMs: 400 });
   url = `http://127.0.0.1:${(await wp.listen(0, '127.0.0.1')).port}`;
 });
 after(async () => {

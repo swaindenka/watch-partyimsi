@@ -12,6 +12,7 @@ const LIMITS = Object.freeze({
   maxSeconds: 7 * 24 * 3600,
   subtitleBytes: 900 * 1024, // 2-3 saatlik bir filmin altyazısı genelde 50-200 KB
   subtitleLabel: 100,
+  password: 64,
 });
 
 /** İstemcinin bildirdiği oynatıcı durumu (izleyenler listesinde gösterilir). */
@@ -154,11 +155,35 @@ function cleanSubtitleSync(p) {
   return { offset: Math.round(offset * 1000) / 1000, ratio: Math.round(ratio * 1e7) / 1e7, anchor };
 }
 
+/** Sekme kimliğinin odaya özel özeti: sahipliği, kimliği açıklamadan kanıtlamaya yarar. */
+function clientHash(roomId, clientId) {
+  return crypto.createHash('sha256').update(`${roomId}:${clientId}`).digest('hex').slice(0, 32);
+}
+
+function cleanHash(value) {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : null;
+}
+
+/** Geri yüklemede istemciden gelen sohbet geçmişi. */
+function cleanMessages(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const m of list.slice(-LIMITS.messages)) {
+    const text = m && cleanText(m.text, LIMITS.chat);
+    const ts = Number(m && m.ts);
+    if (!text || !Number.isFinite(ts)) continue;
+    const msg = { id: randomCode(10), text, ts: Math.min(Math.max(0, ts), Date.now()) };
+    if (m.system === true) out.push({ ...msg, system: true });
+    else out.push({ ...msg, userId: cleanText(m.userId, 16) || '', name: cleanName(m.name) });
+  }
+  return out;
+}
+
 class Room {
   constructor(id, { subtitleLang = 'tr' } = {}) {
     this.id = id;
     this.subtitleLang = subtitleLang; // otomatik/aranan altyazı dili
-    /** socketId -> { id, clientId, name, recent: number[] } */
+    /** socketId -> { id, clientId, ip, name, status, voice, ... } */
     this.users = new Map();
     this.hostClientId = null;
     this.controlMode = 'everyone'; // 'everyone' | 'host'
@@ -173,6 +198,14 @@ class Room {
     this.hadSource = false; // sunucu yeniden başladıktan sonra "geri yükleme" sadece hiç video açılmamış odaya yapılır
     this.waitForAll = true; // biri yüklenirken (buffering) odayı otomatik durdur
     this.autoPause = null; // { since, timer } — bekleme yüzünden durdurulduysa
+    this.queue = []; // sıradaki videolar: { id, source, by, ownerHash }
+    this.upNext = null; // { timer } — video bitti, sıradaki geri sayımda
+    this.password = null; // odaya girmek için (sadece bellekte; odadakiler görür ki davet edebilsinler)
+    /** Odadan çıkarılanlar (sekme kimliği ve IP) */
+    this.banned = { clients: new Set(), ips: new Set() };
+    this.restored = false; // sunucu yeniden başladıktan sonra geri yüklendi
+    this.expectedHostHash = null; // geri yüklenen odanın sahibi: bu kişi dönünce yetki ona verilir
+    this.expectedSharerHash = null; // geri yüklenen canlı paylaşımın yayıncısı
     this.liveSharerClientId = null; // canlı paylaşımda videoyu yayınlayan sekme (gizli; dışarıya sadece kullanıcı kimliği)
   }
 
@@ -230,6 +263,7 @@ class Room {
         status: u.status || 'idle',
         drift: u.drift ?? null,
         noAudio: Boolean(u.noAudio),
+        voice: u.voice ? (u.voice.muted ? 'muted' : 'on') : null,
       });
     }
     return list;
@@ -244,6 +278,10 @@ class Room {
       autoPaused: Boolean(this.autoPause),
       hostId: this.host ? this.host.id : null,
       sharerId: this.sharer ? this.sharer.id : null,
+      // Sunucu yeniden başlarsa istemciler bunları geri gönderir; gizli sekme kimliği bunlardan bulunamaz
+      hostHash: this.expectedHostHash || (this.hostClientId ? clientHash(this.id, this.hostClientId) : null),
+      sharerHash: this.liveSharerClientId ? clientHash(this.id, this.liveSharerClientId) : null,
+      hasPassword: Boolean(this.password),
       users: this.publicUsers(),
     };
   }
@@ -254,6 +292,7 @@ class Room {
       source: this.source,
       subtitle: this.subtitle,
       playback: this.playback,
+      queue: this.queue,
       serverNow: Date.now(),
     };
   }
@@ -263,20 +302,6 @@ class Room {
     if (this.messages.length > LIMITS.messages) this.messages.splice(0, this.messages.length - LIMITS.messages);
     return msg;
   }
-}
-
-/**
- * Basit kayan pencere hız sınırlayıcı: windowMs içinde en fazla max olay.
- * Her işlem türünün (bucket) kendi sayacı vardır; sohbet etmek altyazı aramayı engellemez.
- */
-function allowRate(user, bucket, max, windowMs) {
-  const now = Date.now();
-  user.rate = user.rate || {};
-  const times = (user.rate[bucket] || []).filter((t) => now - t < windowMs);
-  user.rate[bucket] = times;
-  if (times.length >= max) return false;
-  times.push(now);
-  return true;
 }
 
 module.exports = {
@@ -293,5 +318,7 @@ module.exports = {
   cleanSource,
   cleanSubtitle,
   cleanSubtitleSync,
-  allowRate,
+  clientHash,
+  cleanHash,
+  cleanMessages,
 };

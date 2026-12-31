@@ -4,10 +4,13 @@ import { isFullscreen, updateControls } from './controls.js';
 
 export function renderMessages(messages) {
   $('#messages').innerHTML = '';
+  state.messages = [];
   messages.forEach(appendMessage);
 }
 
 export function appendMessage(msg) {
+  state.messages.push(msg);
+  if (state.messages.length > 100) state.messages.shift();
   const list = $('#messages');
   const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
   const li = document.createElement('li');

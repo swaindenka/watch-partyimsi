@@ -7,6 +7,9 @@ import {
   canControl,
   fmtSize,
   showOverlay,
+  liveFiles,
+  fileFor,
+  rememberFile,
   showError,
   expectedTime,
   emit,
@@ -14,7 +17,7 @@ import {
 } from './core.js';
 import { destroyPlayer, fileMatches, createPlayer, reconcile, denyControl } from './playback.js';
 
-const { Html5Player, LivePlayer, openSubtitlesHash } = window.WP;
+const { Html5Player, LivePlayer } = window.WP;
 const { LiveBroadcaster, LiveReceiver, canBroadcast } = window.WPLive;
 
 const rtcIceServers = () => (state.features.rtc && state.features.rtc.iceServers) || [];
@@ -28,7 +31,7 @@ export function setupLive() {
   const s = state.source;
   if (!s || s.type !== 'live' || state.replaced || !state.me) return;
   const mine = state.sharerId && state.sharerId === state.me.id;
-  const haveFile = fileMatches(state.liveFile, s);
+  const haveFile = Boolean(fileFor(liveFiles, s));
   if (mine && haveFile) return becomeSharer();
   if (mine) return showLivePrompt(); // sayfa yenilenmiş: dosya tarayıcının belleğinden çıktı
   if (!state.sharerId && haveFile) {
@@ -54,7 +57,7 @@ function becomeSharer() {
   destroyPlayer();
   state.playerSourceId = s.id;
   state.liveRole = 'sharer';
-  createPlayer(Html5Player, { file: state.liveFile }); // hazır olunca yayın başlar (startBroadcast)
+  createPlayer(Html5Player, { file: fileFor(liveFiles, s) }); // hazır olunca yayın başlar (startBroadcast)
 }
 
 function showLivePrompt() {
@@ -110,6 +113,7 @@ export function startBroadcast(player) {
       video: player.video,
       sourceId: s.id,
       iceServers: rtcIceServers(),
+      quality: $('#liveQuality').value,
       send: sendRtc,
       onChange: renderLiveInfo,
       onConnected: () => {
@@ -158,11 +162,21 @@ export function requestPlayback(action, t) {
 
 export const liveSupported = canBroadcast();
 
+// Yayın kalitesi: paylaşanın yükleme hızına göre (yayın kesilmeden değişir)
+$('#liveQuality').value = localStorage.getItem('wp:liveQuality') || 'normal';
+if (!$('#liveQuality').value) $('#liveQuality').value = 'normal';
+$('#liveQuality').addEventListener('change', (e) => {
+  localStorage.setItem('wp:liveQuality', e.target.value);
+  if (state.broadcaster) state.broadcaster.setQuality(e.target.value);
+  renderLiveInfo();
+});
+
 /** Durum satırı ve oynatıcı üstündeki canlı paylaşım bilgisi. */
 export function renderLiveInfo() {
   const s = state.source;
   const info = $('#liveInfo');
   const notice = $('#liveNotice');
+  $('#liveQualityWrap').hidden = !s || s.type !== 'live' || state.liveRole !== 'sharer';
   if (!s || s.type !== 'live') {
     info.textContent = '';
     notice.hidden = true;
@@ -173,7 +187,7 @@ export function renderLiveInfo() {
     const b = state.broadcaster;
     const others = Math.max(0, state.users.length - 1);
     info.textContent = b
-      ? `📡 Canlı yayındasın · ${b.viewerCount}/${others} izleyici bağlı · bu sekmeyi kapatma`
+      ? `📡 Canlı yayındasın · ${b.viewerCount}/${others} izleyici bağlı · ~${Math.round(b.uploadMbps * Math.max(1, b.viewerCount))} Mbit/sn yükleme · bu sekmeyi kapatma`
       : '📡 yayın hazırlanıyor…';
     info.className = 'muted good';
     notice.hidden = true;
@@ -225,55 +239,6 @@ setInterval(async () => {
   renderLiveInfo();
 }, 3000);
 
-// ---- paylaşılan altyazı
-
-/** Dosyanın süresini öğren (aynı zamanda tarayıcının dosyayı açabildiğini doğrular). */
-function probeDuration(file) {
-  return new Promise((resolve, reject) => {
-    const v = document.createElement('video');
-    v.preload = 'metadata';
-    v.muted = true;
-    const url = URL.createObjectURL(file);
-    let timer = null;
-    const done = (fnc, val) => {
-      clearTimeout(timer);
-      v.removeAttribute('src');
-      v.load();
-      URL.revokeObjectURL(url);
-      fnc(val);
-    };
-    timer = setTimeout(() => done(resolve, null), 15000);
-    v.addEventListener('loadedmetadata', () => done(resolve, Number.isFinite(v.duration) ? v.duration : null));
-    v.addEventListener('error', () =>
-      done(reject, new Error('Tarayıcın bu dosyayı açamıyor (biçimi desteklenmiyor). MP4 ya da WebM bir dosya deneyin.'))
-    );
-    v.src = url;
-  });
-}
-
-/** Canlı paylaşım: dosyayı ben oynatırım, görüntü ve ses odadaki herkese doğrudan gider. */
-$('#liveInput').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  if (!canControl()) return denyControl();
-  if (!liveSupported) return toast('⚠️ Bu tarayıcı canlı paylaşım yapamıyor. Bilgisayarda Chrome, Edge ya da Firefox kullanın.', 6000);
-  let duration = null;
-  try {
-    duration = await probeDuration(file);
-  } catch (err) {
-    return toast(`⚠️ ${err.message}`, 7000);
-  }
-  let hash = null;
-  try {
-    hash = await openSubtitlesHash(file); // altyazı aramasına yardım eder
-  } catch {
-    /* hash olmadan da isimle aranır */
-  }
-  state.liveFile = file;
-  emit('source', { type: 'live', title: file.name, size: file.size, hash, duration });
-});
-
 /** Canlı paylaşımı sürdür: sayfayı yenileyen yayıncı ya da yayıncı yokken dosyası olan biri. */
 async function resumeLive(file) {
   const s = state.source;
@@ -281,7 +246,7 @@ async function resumeLive(file) {
   if (!fileMatches(file, s)) {
     return toast(`⚠️ Seçtiğin dosya (${file.name}) yayındakiyle (${s.title}) aynı değil.`, 7000);
   }
-  state.liveFile = file;
+  rememberFile(liveFiles, file);
   if (state.sharerId && state.sharerId === state.me.id) return setupLive();
   if (!canControl()) return denyControl();
   state.claimingAt = 0;

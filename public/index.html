@@ -4,6 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0f1117" />
+    <meta name="description" content="Arkadaşlarınla aynı anda, senkronize film izle." />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <meta name="apple-mobile-web-app-title" content="Watch Party" />
     <title>Watch Party — Arkadaşlarla birlikte izle</title>
     <link
       rel="icon"
@@ -72,10 +76,11 @@
                 <p class="file-title" id="fileTitle"></p>
                 <p class="muted small">
                   Herkes aynı filmin kendi kopyasını seçer; sadece oynatma senkronize edilir, dosya kimseye yüklenmez.
+                  Dizi izliyorsanız sonraki bölümleri de birlikte seçebilirsin; sırası gelince kendiliğinden açılır.
                 </p>
                 <label class="button primary">
                   Kendi kopyamı seç
-                  <input type="file" id="fileJoinInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+                  <input type="file" id="fileJoinInput" multiple accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
                 </label>
               </div>
             </div>
@@ -129,6 +134,11 @@
                 <input type="file" id="liveTakeInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
               </label>
             </div>
+            <div id="upNext" class="banner up-next" role="status" hidden>
+              <span id="upNextText"></span>
+              <button type="button" class="tiny primary" id="upNextNow">Şimdi aç</button>
+              <button type="button" class="tiny" id="upNextCancel">İptal</button>
+            </div>
             <div id="floaters" class="floaters" aria-hidden="true"></div>
             <div id="toasts" class="toasts" aria-live="polite"></div>
             <button id="fullscreenBtn" class="fs-btn" title="Tam ekran (sohbet balonlarıyla)" hidden>⛶</button>
@@ -137,7 +147,7 @@
 
             <!-- Kendi oynatıcı kontrollerimiz (YouTube'da YouTube'un kendi kontrolleri kullanılır) -->
             <div id="controls" class="controls" hidden>
-              <div id="seekBar" class="seek" role="slider" aria-label="Zaman çubuğu">
+              <div id="seekBar" class="seek" role="slider" tabindex="0" aria-label="Zaman çubuğu" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
                 <div id="seekBuffered" class="seek-buffered"></div>
                 <div id="seekPlayed" class="seek-played"></div>
                 <div id="seekThumb" class="seek-thumb"></div>
@@ -173,10 +183,11 @@
                 spellcheck="false"
               />
               <button type="submit" class="primary">Oynat</button>
+              <button type="button" id="queueLinkBtn" title="Çalan video bitince oynat">➕ Listeye</button>
             </form>
             <label class="button" id="fileBtn" title="Bilgisayarındaki bir video dosyasını aç (herkes kendi kopyasını seçer)">
               📁 Dosya
-              <input type="file" id="fileInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+              <input type="file" id="fileInput" multiple accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
             </label>
             <label
               class="button"
@@ -184,7 +195,7 @@
               title="Bilgisayarındaki videoyu herkese canlı yayınla: dosyası olmayanlar da izler (video senin internetinden gider)"
             >
               📡 Canlı paylaş
-              <input type="file" id="liveInput" accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+              <input type="file" id="liveInput" multiple accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
             </label>
             <label class="button" id="subBtn" title="Bilgisayarındaki .srt / .vtt altyazıyı odadaki herkese yükle">
               📄 Altyazı yükle
@@ -200,6 +211,15 @@
             <span id="syncInfo" class="muted"></span>
             <span id="audioInfo" class="muted"></span>
             <span id="liveInfo" class="muted"></span>
+            <label id="liveQualityWrap" hidden>
+              Kalite
+              <select id="liveQuality" title="Yayın kalitesi: izleyici başına gereken yükleme hızı">
+                <option value="dusuk">Düşük — 480p, 1 Mbit/sn</option>
+                <option value="normal">Normal — 720p, 2,5 Mbit/sn</option>
+                <option value="yuksek">Yüksek — 1080p, 6 Mbit/sn</option>
+                <option value="orijinal">Orijinal boyut — 12 Mbit/sn</option>
+              </select>
+            </label>
             <span id="connInfo" class="conn"></span>
           </div>
         </div>
@@ -208,11 +228,34 @@
           <div class="panel">
             <h2>İzleyenler <span id="userCount" class="pill"></span></h2>
             <ul id="userList" class="users"></ul>
+            <div class="voice-row">
+              <button type="button" id="voiceBtn" class="tiny" title="Odadakilerle konuş (en fazla 8 kişi)">🎙️ Sesli sohbet</button>
+              <button type="button" id="voiceMuteBtn" class="tiny ghost" hidden>🎙️ Mikrofonun açık</button>
+            </div>
+          </div>
+
+          <div class="panel queue">
+            <h2>
+              Sıradakiler <span id="queueCount" class="pill">0</span>
+              <button type="button" id="queueNextBtn" class="tiny ghost" title="Sıradaki videoya geç" hidden>⏭ Geç</button>
+            </h2>
+            <ul id="queueList" class="queue-list"></ul>
+            <p id="queueEmpty" class="muted small">Liste boş. Eklediğin videolar sırayla kendiliğinden açılır.</p>
+            <div id="queueTools" class="voice-row">
+              <label class="button tiny" title="Herkes kendi kopyasını seçer">
+                📁 Dosya ekle
+                <input type="file" id="queueFileInput" multiple accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+              </label>
+              <label class="button tiny" id="queueLiveBtn" title="Sırası gelince senin bilgisayarından canlı yayınlanır">
+                📡 Canlı ekle
+                <input type="file" id="queueLiveInput" multiple accept="video/*,.mkv,.mp4,.webm,.mov" hidden />
+              </label>
+            </div>
           </div>
 
           <div class="panel chat">
             <h2>Sohbet</h2>
-            <ul id="messages" class="messages"></ul>
+            <ul id="messages" class="messages" role="log" aria-label="Sohbet mesajları"></ul>
             <div id="reactions" class="reactions"></div>
             <form id="chatForm" class="row">
               <input id="chatInput" placeholder="Mesaj yaz…" maxlength="500" autocomplete="off" />
@@ -222,6 +265,17 @@
         </aside>
       </main>
     </section>
+
+    <!-- ============================== ŞİFRELİ ODA ============================== -->
+    <dialog id="passwordDialog" class="subs-dialog narrow">
+      <div class="dialog-head"><h2>🔐 Şifreli oda</h2></div>
+      <p id="passwordAskText" role="alert"></p>
+      <form id="passwordAskForm" class="row">
+        <input id="passwordAsk" type="password" maxlength="64" placeholder="Oda şifresi" autocomplete="off" aria-label="Oda şifresi" />
+        <button type="submit" class="primary">Gir</button>
+        <button type="button" id="passwordAskCancel">Vazgeç</button>
+      </form>
+    </dialog>
 
     <!-- ============================== ALTYAZI ARAMA ============================== -->
     <dialog id="subsDialog" class="subs-dialog">
@@ -263,6 +317,17 @@
           <span><b>Yavaş olanı bekle</b> <span class="muted">(oda ayarı)</span></span>
         </label>
         <p class="muted small">Birinin videosu takılırsa oda otomatik durur, o yüklenince devam eder (en fazla 20 sn beklenir).</p>
+      </div>
+
+      <div id="passwordWrap" class="setting" hidden>
+        <b>🔐 Oda şifresi</b>
+        <p id="passwordInfo" class="muted small"></p>
+        <form id="passwordForm" class="row">
+          <input id="roomPassword" maxlength="64" placeholder="Yeni şifre" autocomplete="off" aria-label="Yeni oda şifresi" />
+          <button type="submit" class="primary">Kaydet</button>
+          <button type="button" id="passwordClearBtn" hidden>Kaldır</button>
+        </form>
+        <p class="muted small">Odadakiler şifreyi görür ve davet edebilir; başka yerde kullandığın bir şifreyi yazma.</p>
       </div>
 
       <div class="setting">

@@ -8,6 +8,12 @@ export const state = {
   name: '',
   me: null,
   hostId: null,
+  hostHash: null, // sahibin / yayıncının özeti: sunucu yeniden başlarsa odayı geri kurarken gönderilir
+  sharerHash: null,
+  bootId: null, // sunucunun çalışma kimliği (değiştiyse yeniden başlamış)
+  password: null, // oda şifresi (odadakiler görür)
+  messages: [], // son mesajlar (geri yükleme için)
+  queue: [], // sıradaki videolar
   controlMode: 'everyone',
   users: [],
   source: null,
@@ -16,7 +22,6 @@ export const state = {
   clockRtt: Infinity,
   player: null,
   playerSourceId: null,
-  localFile: null,
   subtitle: null, // odada paylaşılan altyazı: { id, sourceId, label, vtt, by }
   subtitleHidden: false, // kişisel tercih: altyazıyı sadece kendi ekranında gizle
   subtitleLang: 'tr', // odanın altyazı dili (otomatik arama bu dilde yapılır)
@@ -35,13 +40,19 @@ export const state = {
   audioWarned: false,
   // canlı paylaşım
   sharerId: null, // yayını yapan kullanıcının kimliği (odadan)
-  liveFile: null, // canlı paylaştığım dosya (sadece paylaşanın sekmesinde)
   liveRole: null, // 'sharer' | 'viewer' | null
   broadcaster: null,
   receiver: null,
   liveState: null, // izleyicinin bağlantı durumu
   claimingAt: 0,
 };
+
+// Bu sekmede seçilen dosyalar (ad + boyut → File). Listeye eklenen bölümler sırası gelince tekrar sorulmadan açılır.
+export const fileKey = (x) => `${x.name ?? x.title}|${x.size}`;
+export const localFiles = new Map(); // herkes kendi kopyasını oynatır
+export const liveFiles = new Map(); // canlı paylaştıklarım
+export const rememberFile = (map, file) => map.set(fileKey(file), file);
+export const fileFor = (map, source) => map.get(fileKey(source)) || null;
 
 export const clientId = getClientId();
 export const socket = io({ autoConnect: false, transports: ['websocket', 'polling'] });

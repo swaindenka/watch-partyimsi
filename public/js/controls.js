@@ -174,6 +174,7 @@ export function updateControls() {
   const pct = dur ? Math.min(100, (t / dur) * 100) : 0;
   $('#seekPlayed').style.width = `${pct}%`;
   $('#seekThumb').style.left = `${pct}%`;
+  updateSeekA11y(t, dur);
   $('#seekBuffered').style.width = dur ? `${Math.min(100, (p.bufferedEnd() / dur) * 100)}%` : '0';
   setIcon($('#cMute'), p.isMuted() ? 'muted' : 'volume');
   if (document.activeElement !== $('#cVol')) $('#cVol').value = String(p.isMuted() ? 0 : p.getVolume());
@@ -201,6 +202,25 @@ export function updateControls() {
 }
 setInterval(updateControls, 250);
 
+// ---- ekran okuyucu ve klavye: zaman çubuğu "12 dakika 5 saniye / 1 saat 40 dakika" diye okunur
+function spokenTime(sec) {
+  const total = Math.max(0, Math.floor(sec || 0));
+  const parts = [[Math.floor(total / 3600), 'saat'], [Math.floor((total % 3600) / 60), 'dakika'], [total % 60, 'saniye']];
+  return parts.filter(([n]) => n).map(([n, unit]) => `${n} ${unit}`).join(' ') || '0 saniye';
+}
+let lastSpoken = -1;
+function updateSeekA11y(t, dur) {
+  const now = Math.floor(t);
+  const key = now + Math.floor(dur || 0) * 1e6;
+  if (key === lastSpoken) return;
+  lastSpoken = key;
+  const el = $('#seekBar');
+  el.setAttribute('aria-valuemin', '0');
+  el.setAttribute('aria-valuemax', String(Math.floor(dur || 0)));
+  el.setAttribute('aria-valuenow', String(now));
+  el.setAttribute('aria-valuetext', `${spokenTime(t)}${dur ? `, toplam ${spokenTime(dur)}` : ''}`);
+}
+
 // ---- zaman çubuğu: tıkla / sürükle (bırakınca herkese yayılır), üzerine gelince saat
 const seekBar = $('#seekBar');
 function seekTimeAt(e) {
@@ -209,6 +229,16 @@ function seekTimeAt(e) {
   const x = Math.min(Math.max(e.clientX - r.left, 0), r.width);
   return p && r.width ? (x / r.width) * p.getDuration() : 0;
 }
+// Ok tuşları sayfa genelinde zaten 10 sn sarar; çubuk odaktayken başa/sona da gidilebilir
+seekBar.addEventListener('keydown', (e) => {
+  if (e.key !== 'Home' && e.key !== 'End') return;
+  const p = html5Player();
+  const dur = p && p.getDuration();
+  if (!dur) return;
+  e.preventDefault();
+  if (!canControl()) return denyControl();
+  p.userSeek(e.key === 'Home' ? 0 : Math.max(0, dur - 5));
+});
 seekBar.addEventListener('pointerdown', (e) => {
   const p = html5Player();
   if (!p || !p.getDuration()) return;
