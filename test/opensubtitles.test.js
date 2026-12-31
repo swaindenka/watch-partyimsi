@@ -91,7 +91,7 @@ function startFake() {
       res.writeHead(200, { 'Content-Type': 'application/x-subrip' });
       if (id === 1001) return res.end(win1254('1\r\n00:00:01,000 --> 00:00:04,000\r\nŞişeyi ığdır, gönül çöz!\r\n'));
       if (id === 1004) return res.end('Bu bir altyazı değil');
-      return res.end(`﻿1\n00:00:01,000 --> 00:00:04,000\nAltyazı ${id}\n`);
+      return res.end(`\uFEFF1\n00:00:01,000 --> 00:00:04,000\nAltyazı ${id}\n`);
     }
     json(404, { message: 'not found' });
   });
@@ -107,7 +107,7 @@ const sockets = [];
 before(async () => {
   fakeUrl = await startFake();
   wp = createApp({
-    subtitles: { apiKey: API_KEY, username: 'ali', password: 'sifre', apiUrl: `${fakeUrl}/api/v1`, defaultLang: 'tr' },
+    subtitles: { apiKey: API_KEY, username: 'ali', password: 'sifre', apiUrl: `${fakeUrl}/api/v1`, defaultLang: 'tr', anilist: false },
   });
   url = `http://127.0.0.1:${(await wp.listen(0, '127.0.0.1')).port}`;
 });
@@ -138,8 +138,11 @@ async function joined(roomId, name, target) {
 // ---------------------------------------------------------------- birim testleri
 
 test('dosya adından arama bilgisi çıkarılır', () => {
-  assert.deepEqual(parseRelease('The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv'), { query: 'The Matrix', year: 1999, season: null, episode: null });
-  assert.deepEqual(parseRelease('Breaking.Bad.S01E02.720p.WEB.mkv'), { query: 'Breaking Bad', year: null, season: 1, episode: 2 });
+  const pick = ({ query, year, season, episode }) => ({ query, year, season, episode });
+  assert.deepEqual(pick(parseRelease('The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv')), { query: 'The Matrix', year: 1999, season: null, episode: null });
+  assert.deepEqual(pick(parseRelease('Breaking.Bad.S01E02.720p.WEB.mkv')), { query: 'Breaking Bad', year: null, season: 1, episode: 2 });
+  assert.equal(parseRelease('Blade.Runner.2049.2017.mkv').query, 'Blade Runner 2049', 'sondaki yıl kullanılır');
+  assert.deepEqual(parseRelease('Spider-Man - No Way Home 2021.mkv').altQueries, [], 'filmde kısaltılmış ad denenmez');
   assert.equal(parseRelease('[YTS.MX] Inception (2010) 1080p.mp4').query, 'Inception');
   assert.equal(parseRelease('Kuru.Otlar.Ustune.2023.TR.Dublaj.WEB-DL.mkv').query, 'Kuru Otlar Ustune');
   assert.equal(parseRelease('Dune Part Two 2024 2160p.mkv').year, 2024);
@@ -148,11 +151,17 @@ test('dosya adından arama bilgisi çıkarılır', () => {
   assert.equal(isUsefulQuery('master'), false);
   assert.equal(isUsefulQuery('Gora'), true);
   assert.equal(isUsefulQuery('12'), false);
+  // Dosya adı yerine kimlik taşıyan linkler (ör. .../Qz7rKp2mXv9LwT4bN8cYd1Hs_aBcDeF)
+  assert.equal(isUsefulQuery(parseRelease('Qz7rKp2mXv9LwT4bN8cYd1Hs_aBcDeF').query), false);
+  assert.equal(isUsefulQuery('9f2c4e1a7b3d5e60aa'), false);
+  assert.equal(isUsefulQuery('TheMatrix1999'), true);
+  assert.equal(isUsefulQuery('Se7en'), true);
+  assert.equal(isUsefulQuery('Blade Runner'), true);
 });
 
 test('altyazı kodlaması çözülür (UTF-8, UTF-16, Windows-1254)', () => {
   assert.equal(decodeSubtitle(win1254('Şişeyi ığdır'), 'tr'), 'Şişeyi ığdır');
-  assert.equal(decodeSubtitle(Buffer.from('﻿Çok güzel', 'utf8'), 'tr'), 'Çok güzel');
+  assert.equal(decodeSubtitle(Buffer.from('\uFEFFÇok güzel', 'utf8'), 'tr'), 'Çok güzel');
   assert.equal(decodeSubtitle(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Gönül', 'utf16le')]), 'tr'), 'Gönül');
   assert.match(toVtt('1\r\n0:00:01,5 --> 00:00:04,000\r\nx'), /^WEBVTT\n\n1\n00:00:01\.500 --> 00:00:04\.000/);
 });

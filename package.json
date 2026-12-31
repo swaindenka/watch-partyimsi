@@ -5,19 +5,29 @@
   "main": "server.js",
   "private": true,
   "scripts": {
+    "postinstall": "node scripts/postinstall.js",
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test --test-timeout=20000"
+    "test": "node --test --test-timeout=20000",
+    "test:e2e": "node e2e/run.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "license": "MIT",
   "dependencies": {
+    "@ffmpeg/core": "^0.13.0",
+    "@ffmpeg/ffmpeg": "^0.13.0",
+    "compression": "^1.8.2",
     "express": "^5.3.0",
+    "hls.js": "^1.7.4",
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
+    "playwright": "^1.63.0",
     "socket.io-client": "^4.8.4"
+  },
+  "optionalDependencies": {
+    "ffmpeg-static": "^5.3.0"
   }
 }

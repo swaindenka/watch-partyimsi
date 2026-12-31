@@ -1,0 +1,63 @@
+name: Testler
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sunucu:
+    name: Sunucu testleri
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  tarayici:
+    name: Tarayıcı testleri
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ekran-goruntuleri
+          path: e2e/.cikti
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker kurulumu
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t watch-party .
+      - name: Çalışıyor mu?
+        run: |
+          docker run -d --name wp -e PORT=8080 -p 8080:8080 watch-party
+          for i in $(seq 20); do curl -fs http://localhost:8080/healthz && break; sleep 1; done
+          curl -fs http://localhost:8080/healthz | grep -q '"localAudioFix":true'
+          curl -fs http://localhost:8080/healthz | grep -q '"audioFix":{"enabled":true'
+          docker exec wp ls node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.wasm.gz

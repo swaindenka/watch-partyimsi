@@ -12,7 +12,11 @@ const LIMITS = Object.freeze({
   maxSeconds: 7 * 24 * 3600,
   subtitleBytes: 900 * 1024, // 2-3 saatlik bir filmin altyazısı genelde 50-200 KB
   subtitleLabel: 100,
+  password: 64,
 });
+
+/** İstemcinin bildirdiği oynatıcı durumu (izleyenler listesinde gösterilir). */
+const STATUSES = new Set(['idle', 'loading', 'buffering', 'ready', 'needs-file', 'blocked', 'error']);
 
 const REACTIONS = Object.freeze(['😂', '😱', '❤️', '👏', '🔥', '😢', '👀', '🍿']);
 
@@ -104,6 +108,15 @@ function cleanSource(src) {
       const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
       return { id, type: 'file', title, size, hash };
     }
+    case 'live': {
+      // Canlı paylaşım: video paylaşanın tarayıcısından izleyicilere doğrudan (WebRTC) gider; sunucudan geçmez
+      if (!title) return null;
+      const size = Number.isSafeInteger(src.size) && src.size >= 0 ? src.size : null;
+      const hash = typeof src.hash === 'string' && /^[0-9a-f]{16}$/.test(src.hash) ? src.hash : null;
+      const d = Number(src.duration);
+      const duration = Number.isFinite(d) && d > 0 && d <= LIMITS.maxSeconds ? Math.round(d * 1000) / 1000 : null;
+      return { id, type: 'live', title, size, hash, duration };
+    }
     default:
       return null;
   }
@@ -122,11 +135,55 @@ function cleanSubtitle(payload) {
   return { vtt, label: cleanText(payload.label, LIMITS.subtitleLabel) || 'Altyazı' };
 }
 
+/**
+ * Altyazı zamanlaması: video_zamanı = altyazı_zamanı * ratio + offset.
+ * anchor: son "bu replik şu an söyleniyor" eşlemesi (FPS farkını iki noktadan bulmak için).
+ */
+function cleanSubtitleSync(p) {
+  if (!p || typeof p !== 'object') return null;
+  const offset = Number(p.offset);
+  const ratio = p.ratio == null ? 1 : Number(p.ratio);
+  if (!Number.isFinite(offset) || Math.abs(offset) > 3600) return null;
+  if (!Number.isFinite(ratio) || ratio < 0.9 || ratio > 1.1) return null;
+  let anchor = null;
+  if (p.anchor && typeof p.anchor === 'object') {
+    const video = Number(p.anchor.video);
+    const cue = Number(p.anchor.cue);
+    const ok = (n) => Number.isFinite(n) && n >= 0 && n <= LIMITS.maxSeconds;
+    if (ok(video) && ok(cue)) anchor = { video: Math.round(video * 1000) / 1000, cue: Math.round(cue * 1000) / 1000 };
+  }
+  return { offset: Math.round(offset * 1000) / 1000, ratio: Math.round(ratio * 1e7) / 1e7, anchor };
+}
+
+/** Sekme kimliğinin odaya özel özeti: sahipliği, kimliği açıklamadan kanıtlamaya yarar. */
+function clientHash(roomId, clientId) {
+  return crypto.createHash('sha256').update(`${roomId}:${clientId}`).digest('hex').slice(0, 32);
+}
+
+function cleanHash(value) {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : null;
+}
+
+/** Geri yüklemede istemciden gelen sohbet geçmişi. */
+function cleanMessages(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const m of list.slice(-LIMITS.messages)) {
+    const text = m && cleanText(m.text, LIMITS.chat);
+    const ts = Number(m && m.ts);
+    if (!text || !Number.isFinite(ts)) continue;
+    const msg = { id: randomCode(10), text, ts: Math.min(Math.max(0, ts), Date.now()) };
+    if (m.system === true) out.push({ ...msg, system: true });
+    else out.push({ ...msg, userId: cleanText(m.userId, 16) || '', name: cleanName(m.name) });
+  }
+  return out;
+}
+
 class Room {
   constructor(id, { subtitleLang = 'tr' } = {}) {
     this.id = id;
     this.subtitleLang = subtitleLang; // otomatik/aranan altyazı dili
-    /** socketId -> { id, clientId, name, recent: number[] } */
+    /** socketId -> { id, clientId, ip, name, status, voice, ... } */
     this.users = new Map();
     this.hostClientId = null;
     this.controlMode = 'everyone'; // 'everyone' | 'host'
@@ -137,6 +194,26 @@ class Room {
     this.messages = [];
     this.hostGraceTimer = null;
     this.cleanupTimer = null;
+    this.createdAt = Date.now();
+    this.hadSource = false; // sunucu yeniden başladıktan sonra "geri yükleme" sadece hiç video açılmamış odaya yapılır
+    this.waitForAll = true; // biri yüklenirken (buffering) odayı otomatik durdur
+    this.autoPause = null; // { since, timer } — bekleme yüzünden durdurulduysa
+    this.queue = []; // sıradaki videolar: { id, source, by, ownerHash }
+    this.upNext = null; // { timer } — video bitti, sıradaki geri sayımda
+    this.password = null; // odaya girmek için (sadece bellekte; odadakiler görür ki davet edebilsinler)
+    /** Odadan çıkarılanlar (sekme kimliği ve IP) */
+    this.banned = { clients: new Set(), ips: new Set() };
+    this.restored = false; // sunucu yeniden başladıktan sonra geri yüklendi
+    this.expectedHostHash = null; // geri yüklenen odanın sahibi: bu kişi dönünce yetki ona verilir
+    this.expectedSharerHash = null; // geri yüklenen canlı paylaşımın yayıncısı
+    this.liveSharerClientId = null; // canlı paylaşımda videoyu yayınlayan sekme (gizli; dışarıya sadece kullanıcı kimliği)
+  }
+
+  /** Canlı paylaşımı yayınlayan kullanıcı (odada değilse null). */
+  get sharer() {
+    if (!this.source || this.source.type !== 'live' || !this.liveSharerClientId) return null;
+    for (const u of this.users.values()) if (u.clientId === this.liveSharerClientId) return u;
+    return null;
   }
 
   /** Sunucu saatine göre videonun şu an olması gereken konumu (saniye). */
@@ -179,7 +256,15 @@ class Room {
     for (const u of this.users.values()) {
       if (seen.has(u.id)) continue;
       seen.add(u.id);
-      list.push({ id: u.id, name: u.name, isHost: this.isHost(u) });
+      list.push({
+        id: u.id,
+        name: u.name,
+        isHost: this.isHost(u),
+        status: u.status || 'idle',
+        drift: u.drift ?? null,
+        noAudio: Boolean(u.noAudio),
+        voice: u.voice ? (u.voice.muted ? 'muted' : 'on') : null,
+      });
     }
     return list;
   }
@@ -189,7 +274,14 @@ class Room {
       id: this.id,
       controlMode: this.controlMode,
       subtitleLang: this.subtitleLang,
+      waitForAll: this.waitForAll,
+      autoPaused: Boolean(this.autoPause),
       hostId: this.host ? this.host.id : null,
+      sharerId: this.sharer ? this.sharer.id : null,
+      // Sunucu yeniden başlarsa istemciler bunları geri gönderir; gizli sekme kimliği bunlardan bulunamaz
+      hostHash: this.expectedHostHash || (this.hostClientId ? clientHash(this.id, this.hostClientId) : null),
+      sharerHash: this.liveSharerClientId ? clientHash(this.id, this.liveSharerClientId) : null,
+      hasPassword: Boolean(this.password),
       users: this.publicUsers(),
     };
   }
@@ -200,6 +292,7 @@ class Room {
       source: this.source,
       subtitle: this.subtitle,
       playback: this.playback,
+      queue: this.queue,
       serverNow: Date.now(),
     };
   }
@@ -211,21 +304,8 @@ class Room {
   }
 }
 
-/**
- * Basit kayan pencere hız sınırlayıcı: windowMs içinde en fazla max olay.
- * Her işlem türünün (bucket) kendi sayacı vardır; sohbet etmek altyazı aramayı engellemez.
- */
-function allowRate(user, bucket, max, windowMs) {
-  const now = Date.now();
-  user.rate = user.rate || {};
-  const times = (user.rate[bucket] || []).filter((t) => now - t < windowMs);
-  user.rate[bucket] = times;
-  if (times.length >= max) return false;
-  times.push(now);
-  return true;
-}
-
 module.exports = {
+  STATUSES,
   LIMITS,
   REACTIONS,
   Room,
@@ -237,5 +317,8 @@ module.exports = {
   cleanTime,
   cleanSource,
   cleanSubtitle,
-  allowRate,
+  cleanSubtitleSync,
+  clientHash,
+  cleanHash,
+  cleanMessages,
 };

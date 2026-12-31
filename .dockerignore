@@ -1,5 +1,8 @@
 node_modules
 .git
 test
+e2e
+.github
+.env
 docs
 *.log
