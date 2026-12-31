@@ -19,7 +19,8 @@ import {
 import { setupLive, startBroadcast, keepLivePlaying, requestPlayback } from './live-share.js';
 import { setSubtitle, applySubtitleToPlayer } from './subtitles.js';
 import { renderUsers, renderNowPlaying, renderSync } from './people.js';
-import { applyExternalAudio, checkAudio } from './audio.js';
+import { applyExternalAudio, checkAudio, prepareLocalAudio } from './audio.js';
+import { checkEmbedded, resetEmbedded } from './embedded-subs.js';
 import { updateControls } from './controls.js';
 
 const { Html5Player, YouTubePlayer } = window.WP;
@@ -39,6 +40,7 @@ export function destroyPlayer() {
   state.liveRole = null;
   state.liveState = null;
   $('#liveNotice').hidden = true;
+  resetEmbedded();
   if (state.player) state.player.destroy();
   state.player = null;
   state.blocked = false;
@@ -105,6 +107,8 @@ export function createPlayer(Klass, src) {
       if (state.liveRole === 'sharer') startBroadcast(player);
       applySubtitleToPlayer();
       applyExternalAudio();
+      prepareLocalAudio();
+      checkEmbedded();
       reconcile(true);
       offerResume();
     },

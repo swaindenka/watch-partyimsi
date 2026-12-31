@@ -46,6 +46,11 @@ const VIDEOS = {
     '-map', '0:v', '-map', '1:a', '-map', '2', '-map', '3', '-c:v', 'copy', '-c:a', 'ac3', '-ac', '6', '-c:s', 'copy',
     '-metadata:s:s:0', 'language=tur', '-metadata:s:s:0', 'title=Türkçe', '-metadata:s:s:1', 'language=eng',
   ],
+  // Her 10 saniyede bir 0,5 sn bip (ses zamanlaması için)
+  'bip.mkv': [
+    ...clip('parca-270.webm', 90), '-f', 'lavfi', '-i', "aevalsrc='0.5*sin(2*PI*1000*t)*lt(mod(t,10),0.5)':s=48000:d=90",
+    '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'ac3',
+  ],
   'bolum-2.webm': [...clip('parca-270.webm', 40), ...tone(40), '-c:v', 'copy', '-c:a', 'libopus'],
   'bolum-10.webm': [...clip('parca-270.webm', 41), ...tone(41), '-c:v', 'copy', '-c:a', 'libopus'],
 };

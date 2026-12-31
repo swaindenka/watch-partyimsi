@@ -97,6 +97,12 @@
       return n;
     }
 
+    /** Videonun kendi sesi çözülemiyorsa yayına bu ses verilir (bu bilgisayarda çevrilen ses). */
+    setAudioTrack(track) {
+      this.audioTrack = track;
+      this.restartAll();
+    }
+
     /** Bu kişilere "yayın hazır, bağlanın" de (yayın geç hazır olduysa / yeniden başladıysa). */
     announce(userIds) {
       for (const id of userIds) this.o.send(id, { type: 'restart', sid: this.sourceId });
@@ -134,7 +140,8 @@
       const n = ++this.seq;
       const peer = { pc, to, n, pending: [] };
       this.peers.set(pid, peer);
-      for (const track of this.stream.getTracks()) {
+      const tracks = this.audioTrack ? [...this.stream.getVideoTracks(), this.audioTrack] : this.stream.getTracks();
+      for (const track of tracks) {
         if (track.kind === 'video' && 'contentHint' in track) track.contentHint = 'motion';
         pc.addTrack(track, this.stream);
       }

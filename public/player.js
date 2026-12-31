@@ -346,7 +346,7 @@
      * true: ses yok/çözülemiyor, false: ses var, null: bu tarayıcıda anlaşılamıyor.
      */
     audioMissing() {
-      if (this.extAudio) return false; // ses sunucuda çevrilip ayrıca çalınıyor
+      if (this.extAudio) return false; // ses (sunucuda ya da bu bilgisayarda) çevrilip ayrıca çalınıyor
       const v = this.video;
       if (typeof v.mozHasAudio === 'boolean') return !v.mozHasAudio;
       if (typeof v.webkitAudioDecodedByteCount === 'number') return v.webkitAudioDecodedByteCount === 0;
@@ -396,8 +396,15 @@
     }
     _applyVolume() {
       const target = this.extAudio || this.monitorAudio || this.video;
-      target.volume = this.userVolume;
-      target.muted = this.userMuted;
+      if (this.extGain) {
+        // Canlı paylaşan: düzeltilen ses izleyicilere de gidiyor; kişisel ayar sadece hoparlöre uygulanır
+        target.volume = 1;
+        target.muted = false;
+        this.extGain.gain.value = this.userMuted ? 0 : this.userVolume;
+      } else {
+        target.volume = this.userVolume;
+        target.muted = this.userMuted;
+      }
       if (this.extAudio) this.video.muted = true; // videonun kendi sesi (tarayıcı çalamıyordu) kapalı
       else if (this.monitorAudio) {
         // Firefox'ta canlı paylaşırken videonun sesi yakalanıp ayrı çalınıyor: yakalanan ses (izleyicilere giden) tam kalsın
@@ -453,6 +460,34 @@
       this.extTimer = setInterval(() => this._syncExternalAudio(), 200);
     }
 
+    /**
+     * Bu bilgisayarda çevrilen sesi (yerel dosya) videoya kilitli çalar.
+     * @param {{audio: HTMLAudioElement, covers: (t: number) => boolean, close: () => void}} local
+     */
+    setLocalAudio(local) {
+      this._detachExternalAudio();
+      this.extLocal = local;
+      this.extAudio = local.audio;
+      this.extInfo = { state: 'local', covers: (t) => local.covers(t) };
+      this._applyVolume();
+      this.extTimer = setInterval(() => this._syncExternalAudio(), 200);
+      this._syncExternalAudio();
+    }
+
+    /** Canlı paylaşan: düzeltilen sesi yayına da ver. Yayına eklenecek ses parçasını döndürür. */
+    broadcastLocalAudio() {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      const src = ctx.createMediaElementSource(this.extAudio);
+      const out = ctx.createMediaStreamDestination();
+      this.extGain = ctx.createGain();
+      this.extCtx = ctx;
+      src.connect(out);
+      src.connect(this.extGain).connect(ctx.destination);
+      this._applyVolume();
+      return out.stream.getAudioTracks()[0];
+    }
+
     hasExternalAudio() {
       return Boolean(this.extAudio);
     }
@@ -468,8 +503,13 @@
       const t = v.currentTime;
       // Çeviri sürerken son ~8 sn'yi hazır sayma: tarayıcı yayın listesini ~6 sn'de bir yeniliyor, sınırda ses takılır.
       // Küçük tampon payı (2 sn) sınırda sesin açılıp kapanmasını önler.
-      const ready = this.extInfo.state === 'ready' ? Infinity : (this.extInfo.readySec || 0) - 8;
-      this.extAhead = this.extAhead ? t > ready - 2 : t > ready;
+      if (this.extInfo.covers) {
+        this.extAhead = !this.extInfo.covers(t);
+        if (this.extCtx && this.extCtx.state === 'suspended' && !v.paused) this.extCtx.resume().catch(() => {});
+      } else {
+        const ready = this.extInfo.state === 'ready' ? Infinity : (this.extInfo.readySec || 0) - 8;
+        this.extAhead = this.extAhead ? t > ready - 2 : t > ready;
+      }
       if (v.paused || v.seeking || this.extAhead) {
         if (!a.paused) a.pause();
         if (!this.extAhead && a.readyState >= 1 && Math.abs(a.currentTime - t) > 0.05) a.currentTime = t; // hazır beklesin
@@ -494,6 +534,11 @@
       this.extTimer = null;
       if (this.extHls) this.extHls.destroy();
       this.extHls = null;
+      if (this.extLocal) this.extLocal.close();
+      this.extLocal = null;
+      if (this.extCtx) this.extCtx.close().catch(() => {});
+      this.extCtx = null;
+      this.extGain = null;
       const a = this.extAudio;
       this.extAudio = null;
       this.extUrl = null;
@@ -575,7 +620,7 @@
       if (this.buffering || v.seeking || v.readyState < 3) return true;
       // Harici sesin hazır olması gereken kısımda ses henüz yüklenmediyse (ör. ağ yavaş) o da bekleme sayılır
       const a = this.extAudio;
-      return Boolean(a && !this.extAhead && !v.paused && a.readyState < 3);
+      return Boolean(a && !this.extLocal && !this.extAhead && !v.paused && a.readyState < 3);
     }
     setRate(r) {
       if (Math.abs(this.video.playbackRate - r) > 0.001) this.video.playbackRate = r;

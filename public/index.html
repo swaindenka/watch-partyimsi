@@ -201,6 +201,7 @@
               📄 Altyazı yükle
               <input type="file" id="subInput" accept=".srt,.vtt,text/vtt" hidden />
             </label>
+            <button type="button" id="subEmbedBtn" title="Videonun içindeki altyazılar" hidden>🎞️ Dosyadaki altyazılar</button>
             <button type="button" id="subSearchBtn" title="OpenSubtitles'ta altyazı ara" hidden>🔎 Altyazı bul</button>
             <button type="button" id="subSyncBtn" title="Altyazı konuşmayla uyuşmuyorsa ayarla" hidden>⏱ Zamanlama</button>
             <button type="button" id="subToggleBtn" class="ghost" title="Sadece kendi ekranında" hidden>🙈 Altyazıyı gizle</button>
@@ -265,6 +266,16 @@
         </aside>
       </main>
     </section>
+
+    <!-- ============================== DOSYADAKİ ALTYAZILAR ============================== -->
+    <dialog id="embedDialog" class="subs-dialog">
+      <div class="dialog-head">
+        <h2>🎞️ Dosyadaki altyazılar</h2>
+        <button type="button" id="embedCloseBtn" class="tiny" aria-label="Kapat">✕</button>
+      </div>
+      <p id="embedStatus" class="muted small" role="status"></p>
+      <ul id="embedList" class="subs-results"></ul>
+    </dialog>
 
     <!-- ============================== ŞİFRELİ ODA ============================== -->
     <dialog id="passwordDialog" class="subs-dialog narrow">

@@ -2,6 +2,7 @@
 import { $, state, socket, canControl, emit, toast } from './core.js';
 import { denyControl } from './playback.js';
 import { updateControls } from './controls.js';
+import { renderEmbeddedButton } from './embedded-subs.js';
 
 const { toVtt, readSubtitleFile, computeSync, ratioLabel } = window.WP;
 
@@ -50,6 +51,7 @@ export function renderSubtitleControls() {
   syncBtn.hidden = !state.subtitle;
   syncBtn.disabled = !canUpload;
   if ((!state.subtitle || !canUpload) && $('#syncDialog').open) $('#syncDialog').close();
+  renderEmbeddedButton();
   const search = $('#subSearchBtn');
   search.hidden = !s || s.type === 'youtube'; // özellik kapalıysa da görünür; tıklayınca nedenini açıklar
   search.disabled = !canUpload;

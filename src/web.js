@@ -93,7 +93,8 @@ function vendorRoutes(app) {
     res.type(path.extname(file));
     if (!req.acceptsEncodings('gzip')) return res.sendFile(file);
     try {
-      const gz = await gzipped(name, file);
+      // Docker kurulumunda önceden sıkıştırılmış kopya varsa o kullanılır (küçük sunucuda ilk istek beklemesin)
+      const gz = fs.existsSync(`${file}.gz`) ? `${file}.gz` : await gzipped(name, file);
       res.setHeader('Content-Encoding', 'gzip');
       // Aynı ETag aralık isteklerini de bozmasın diye parça isteği desteklenmez
       return res.sendFile(gz, { acceptRanges: false, dotfiles: 'allow' });
